@@ -1,3 +1,5 @@
+import { WAVE_GITHUB } from '@modules/wave/wave.constants';
+
 interface IMetadata {
     version: string;
     backendCommitSha: string;
@@ -35,11 +37,11 @@ export class GetMetadataResponseModel {
             backend: {
                 commitSha: data.backendCommitSha,
                 branch: data.branch,
-                commitUrl: `https://github.com/remnawave/backend/commit/${data.backendCommitSha}`,
+                commitUrl: `https://github.com/${WAVE_GITHUB.backend}/commit/${data.backendCommitSha}`,
             },
             frontend: {
                 commitSha: data.frontendCommitSha,
-                commitUrl: `https://github.com/remnawave/frontend/commit/${data.frontendCommitSha}`,
+                commitUrl: `https://github.com/${WAVE_GITHUB.frontend}/commit/${data.frontendCommitSha}`,
             },
         };
     }

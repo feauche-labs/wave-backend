@@ -19,7 +19,7 @@ export const SERVICE_EVENTS_TEMPLATES: Record<TServiceEvents, ServiceEventsTempl
         message: `
 <tg-emoji emoji-id='5418304400152096012'>🌊</tg-emoji> <b>#panel_started</b>
 ${separator}
-<tg-emoji emoji-id='5461117441612462242'>✅</tg-emoji> Remnawave v${e.data.panelVersion} is up and running.
+<tg-emoji emoji-id='5461117441612462242'>✅</tg-emoji> Wave v${e.data.panelVersion} is up and running.
 
 <tg-emoji emoji-id='5463036196777128277'>🦋</tg-emoji> Join community: @remnawave
 <tg-emoji emoji-id='5415680458602081205'>📚</tg-emoji> Documentation: https://docs.rw`,

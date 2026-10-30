@@ -17,12 +17,6 @@ concurrency:
   group: release-main
   cancel-in-progress: false
 
-env:
-  # Внешний вид панели, который вклеивается в образ. Пока — Remnawave 3.4.7 как есть;
-  # когда начнём менять внешний вид, переключим на релиз wave-frontend.
-  FRONTEND_URL: https://github.com/remnawave/frontend/releases/download/3.4.7/remnawave-frontend.zip
-  FRONTEND_COMMIT: dcb1affbfc42793799caecee988fd20ac0a270b7
-
 jobs:
   release:
     name: Release Please
@@ -51,9 +45,33 @@ jobs:
       - name: Image name and metadata
         run: |
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
-          # Номер Remnawave остаётся в package.json — по нему ноды и панель проверяют совместимость.
-          echo "UPSTREAM_VERSION=$(jq -r .version package.json)" >> "$GITHUB_ENV"
           echo "BUILD_TIME=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
+      - name: Frontend archive from wave-frontend
+        # Внешний вид панели — релиз wave-frontend из frontend-version.txt. Репозиторий закрытый,
+        # поэтому нужен секрет WAVE_GITHUB_TOKEN (ключ только на чтение wave-frontend). Dockerfile
+        # Remnawave качает архив по FRONTEND_URL — даём ему временную ссылку GitHub на файл релиза.
+        env:
+          GH_TOKEN: ${{ secrets.WAVE_GITHUB_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Нет секрета WAVE_GITHUB_TOKEN — без него не скачать внешний вид из wave-frontend"
+            exit 1
+          fi
+          tag=$(tr -d '[:space:]' < frontend-version.txt)
+          repo="${GITHUB_REPOSITORY_OWNER}/wave-frontend"
+          asset=$(gh api "repos/$repo/releases/tags/$tag" --jq '.assets[] | select(.name == "remnawave-frontend.zip") | .url')
+          if [ -z "$asset" ]; then
+            echo "::error::В релизе $tag репозитория wave-frontend нет remnawave-frontend.zip"
+            exit 1
+          fi
+          url=$(curl -fsS -o /dev/null -w '%{redirect_url}' -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/octet-stream' "$asset")
+          if [ -z "$url" ]; then
+            echo "::error::GitHub не дал ссылку на архив внешнего вида"
+            exit 1
+          fi
+          echo "::add-mask::$url"
+          echo "FRONTEND_URL=$url" >> "$GITHUB_ENV"
+          echo "FRONTEND_COMMIT=$(gh api "repos/$repo/commits/$tag" --jq .sha)" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
@@ -79,7 +97,7 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           build-args: |
             FRONTEND_URL=${{ env.FRONTEND_URL }}
-            __RW_METADATA_VERSION=${{ env.UPSTREAM_VERSION }}
+            __RW_METADATA_VERSION=${{ needs.release.outputs.version }}
             __RW_METADATA_GIT_BACKEND_COMMIT=${{ github.sha }}
             __RW_METADATA_GIT_FRONTEND_COMMIT=${{ env.FRONTEND_COMMIT }}
             __RW_METADATA_GIT_BRANCH=main

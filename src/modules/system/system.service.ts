@@ -7,7 +7,6 @@ import { Request, Response } from 'express';
 import { groupBy } from 'lodash';
 import os from 'node:os';
 import parsePrometheusTextFormat from 'parse-prometheus-text-format';
-import { readPackageJSON } from 'pkg-types';
 
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { QueryBus } from '@nestjs/cqrs';
@@ -79,9 +78,9 @@ export class SystemService implements OnApplicationBootstrap {
         private readonly rawCacheService: RawCacheService,
     ) {}
 
-    public async onApplicationBootstrap(): Promise<void> {
-        const { version } = await readPackageJSON();
-        this.rwVersion = version || this.configService.getOrThrow('__RW_METADATA_VERSION');
+    public onApplicationBootstrap(): void {
+        // Wave: показываем свою версию (её ставит сборка), а не номер Remnawave из package.json.
+        this.rwVersion = this.configService.getOrThrow('__RW_METADATA_VERSION');
     }
 
     public async getMetadata(): Promise<TResult<GetMetadataResponseModel>> {

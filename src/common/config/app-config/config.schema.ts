@@ -24,6 +24,8 @@ export const configSchema = z
         __RW_METADATA_GIT_BRANCH: z.string().default('dev'),
         __RW_METADATA_BUILD_TIME: z.string().default('2011-11-11T11:11:11Z'),
         __RW_METADATA_BUILD_NUMBER: z.string().default('0'),
+        // Wave: ключ GitHub только на чтение wave-backend — чтобы панель видела новые версии Wave.
+        WAVE_GITHUB_TOKEN: z.string().optional(),
 
         DATABASE_URL: z.string(),
         APP_PORT: z

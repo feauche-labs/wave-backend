@@ -31,6 +31,7 @@ import { SubscriptionModule } from './subscription/subscription.module';
 import { SystemModule } from './system/system.module';
 import { UserSubscriptionRequestHistoryModule } from './user-subscription-request-history/user-subscription-request-history.module';
 import { UsersModule } from './users/users.module';
+import { WaveModule } from './wave/wave.module';
 
 @Module({
     imports: [
@@ -61,6 +62,7 @@ import { UsersModule } from './users/users.module';
         ConditionalModule.registerWhen(RemnawaveServiceModule, () => isScheduler()),
         ConditionalModule.registerWhen(ConnectionsModule, () => isRestApi()),
         ConditionalModule.registerWhen(NodeSshModule, () => isRestApi()),
+        ConditionalModule.registerWhen(WaveModule, () => isRestApi()),
         ConditionalModule.registerWhen(MetadataModule, () => isRestApi()),
     ],
 })
