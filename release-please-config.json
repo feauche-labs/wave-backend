@@ -1,0 +1,70 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "release-type": "simple",
+  "bootstrap-sha": "52321390ac4efe04a610811446d87335f1d10a93",
+  "include-component-in-tag": false,
+  "include-v-in-tag": true,
+  "release-as": "1.0.0",
+  "pull-request-title-pattern": "chore: подготовить релиз ${version}",
+  "pull-request-header": "Этот PR готовит новый релиз Wave — логика панели. Проверьте версию и CHANGELOG перед слиянием.",
+  "changelog-sections": [
+    {
+      "type": "feat",
+      "section": "Добавлено"
+    },
+    {
+      "type": "fix",
+      "section": "Исправлено"
+    },
+    {
+      "type": "perf",
+      "section": "Производительность"
+    },
+    {
+      "type": "update",
+      "section": "Изменено"
+    },
+    {
+      "type": "delete",
+      "section": "Удалено"
+    },
+    {
+      "type": "upstream",
+      "section": "Из Remnawave"
+    },
+    {
+      "type": "ops",
+      "section": "Эксплуатация"
+    },
+    {
+      "type": "refactor",
+      "section": "Внутренние изменения"
+    },
+    {
+      "type": "docs",
+      "section": "Документация"
+    },
+    {
+      "type": "test",
+      "section": "Тесты"
+    },
+    {
+      "type": "build",
+      "section": "Сборка и зависимости"
+    },
+    {
+      "type": "ci",
+      "section": "CI и релизы"
+    },
+    {
+      "type": "chore",
+      "section": "Обслуживание",
+      "hidden": true
+    }
+  ],
+  "packages": {
+    ".": {
+      "package-name": "wave-backend"
+    }
+  }
+}
