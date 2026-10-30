@@ -1,5 +1,3 @@
-import z from 'zod';
-
 import { Injectable, Logger } from '@nestjs/common';
 
 import { RawCacheService } from '@common/raw-cache';
@@ -70,27 +68,12 @@ export class RemnawaveSettingsService {
         error?: string;
     }> {
         try {
-            const oauth2Providers = [
-                settings.oauth2Settings.github,
-                settings.oauth2Settings.yandex,
-            ];
-
-            const genericOAuth2Providers = [
-                settings.oauth2Settings.pocketid,
-                settings.oauth2Settings.keycloak,
-                settings.oauth2Settings.generic,
-            ];
-
             // Test 1: At least one authentication method must be enabled
+            // Wave: из OAuth2 остался только Telegram.
             if (
                 !settings.passkeySettings.enabled &&
-                !settings.oauth2Settings.github.enabled &&
-                !settings.oauth2Settings.pocketid.enabled &&
-                !settings.oauth2Settings.yandex.enabled &&
-                !settings.oauth2Settings.keycloak.enabled &&
                 !settings.oauth2Settings.telegram.enabled &&
-                !settings.passwordSettings.enabled &&
-                !settings.oauth2Settings.generic.enabled
+                !settings.passwordSettings.enabled
             ) {
                 return {
                     valid: false,
@@ -107,103 +90,6 @@ export class RemnawaveSettingsService {
                     valid: false,
                     error: '[Passkey] RP ID and origin must be set in order to use passkey authentication.',
                 };
-            }
-
-            // Test 3: Check up required fields for OAuth2 authentication
-            for (const provider of oauth2Providers) {
-                if (provider.enabled && (!provider.clientId || !provider.clientSecret)) {
-                    return {
-                        valid: false,
-                        error: `[OAuth2] ClientID and ClientSecret must be set in order to use authentication. Please set required fields or disable misconfigured OAuth2 provider.`,
-                    };
-                }
-            }
-
-            // Test 3.1: Check up required fields for Generic OAuth2 authentication
-            for (const provider of genericOAuth2Providers) {
-                if (provider.enabled && (!provider.clientId || !provider.clientSecret)) {
-                    return {
-                        valid: false,
-                        error: `[OAuth2] ClientID and ClientSecret must be set in order to use authentication. Please set required fields or disable misconfigured OAuth2 provider.`,
-                    };
-                }
-            }
-
-            // Test 4: Check up required fields for PocketID authentication
-            if (
-                settings.oauth2Settings.pocketid.enabled &&
-                (!settings.oauth2Settings.pocketid.plainDomain ||
-                    !settings.oauth2Settings.pocketid.frontendDomain)
-            ) {
-                return {
-                    valid: false,
-                    error: '[PocketID] Plain domain and frontend domain must be set in order to use PocketID authentication.',
-                };
-            }
-
-            // Test 4.1: Check up required fields for Keycloak authentication
-            if (settings.oauth2Settings.keycloak.enabled) {
-                if (
-                    !settings.oauth2Settings.keycloak.frontendDomain ||
-                    !settings.oauth2Settings.keycloak.keycloakDomain ||
-                    !settings.oauth2Settings.keycloak.realm
-                ) {
-                    return {
-                        valid: false,
-                        error: '[Keycloak] Frontend domain, Keycloak domain and Realm must be set in order to use Keycloak authentication.',
-                    };
-                }
-            }
-
-            // Test 7: Oauth2 Emails array must be an array of valid emails
-            for (const provider of oauth2Providers) {
-                if (provider.enabled && provider.allowedEmails.length > 0) {
-                    for (const email of provider.allowedEmails) {
-                        const emailSchema = z.email().safeParse(email);
-                        if (!emailSchema.success) {
-                            return {
-                                valid: false,
-                                error: `[OAuth2] Email ${email} is not a valid email address.`,
-                            };
-                        }
-                    }
-                }
-
-                if (provider.enabled && provider.allowedEmails.length === 0) {
-                    return {
-                        valid: false,
-                        error: `[OAuth2] At least one email must be set in order to use authentication. Please set required fields or disable misconfigured OAuth2 provider.`,
-                    };
-                }
-            }
-
-            // Test 8: Other OAuth2 providers with empty allowed emails array
-            for (const provider of genericOAuth2Providers) {
-                if (provider.enabled && provider.allowedEmails.length > 0) {
-                    for (const email of provider.allowedEmails) {
-                        const emailSchema = z.email().safeParse(email);
-                        if (!emailSchema.success) {
-                            return {
-                                valid: false,
-                                error: `[OAuth2] Email ${email} is not a valid email address.`,
-                            };
-                        }
-                    }
-                }
-            }
-
-            // Test 10: Generic OAuth2 with PKCE must have authorization URL and token URL
-            if (settings.oauth2Settings.generic.enabled) {
-                if (
-                    !settings.oauth2Settings.generic.authorizationUrl ||
-                    !settings.oauth2Settings.generic.tokenUrl ||
-                    !settings.oauth2Settings.generic.frontendDomain
-                ) {
-                    return {
-                        valid: false,
-                        error: `[Generic OAuth2] Authorization URL, token URL and frontend domain must be set in order to use Generic OAuth2 authentication.`,
-                    };
-                }
             }
 
             // Test 11: Telegram OAuth2 must have client ID, client secret and frontend domain

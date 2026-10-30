@@ -34,7 +34,7 @@ const bullBoard = [
         adapter: ExpressAdapter,
         boardOptions: {
             uiConfig: {
-                boardTitle: 'Remnawave',
+                boardTitle: 'Wave',
                 boardLogo: {
                     path: 'https://docs.rw/img/logo.svg',
                     width: 32,
@@ -53,7 +53,7 @@ const bullBoard = [
                         url: '/dashboard',
                     },
                     {
-                        text: 'Remnawave',
+                        text: 'Wave',
                         url: 'https://docs.rw',
                     },
                     {

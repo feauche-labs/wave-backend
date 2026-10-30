@@ -39,7 +39,7 @@ export async function createOpenApiDocumentFactory(
     const pkg = await readPackageJSON();
 
     const configSwagger = new DocumentBuilder()
-        .setTitle(`Remnawave API v${pkg.version}`)
+        .setTitle(`Wave API v${process.env.__RW_METADATA_VERSION ?? pkg.version}`)
         .addBearerAuth(
             {
                 type: 'http',

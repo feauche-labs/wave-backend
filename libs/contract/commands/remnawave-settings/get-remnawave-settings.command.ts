@@ -11,7 +11,7 @@ export namespace GetRemnawaveSettingsCommand {
     export const endpointDetails = getEndpointDetails(
         REMNAWAVE_SETTINGS_ROUTES.GET,
         'get',
-        'Get Remnawave settings',
+        'Get Wave settings',
         { scope: 'get', kind: 'read' },
     );
 

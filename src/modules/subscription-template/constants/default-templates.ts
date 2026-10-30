@@ -52,7 +52,7 @@ dns:
 proxies: # LEAVE THIS LINE!
 
 proxy-groups:
-  - name: '→ Remnawave'
+  - name: '→ Wave'
     type: 'select'
     proxies: # LEAVE THIS LINE!
 
@@ -165,7 +165,7 @@ dns:
 proxies: # LEAVE THIS LINE!
 
 proxy-groups:
-  - name: '→ Remnawave'
+  - name: '→ Wave'
     type: 'select'
     proxies: # LEAVE THIS LINE!
 
@@ -252,7 +252,7 @@ export const DEFAULT_TEMPLATE_SINGBOX = {
     ],
     outbounds: [
         {
-            tag: '→ Remnawave',
+            tag: '→ Wave',
             type: 'selector',
             outbounds: null,
             interrupt_exist_connections: true,

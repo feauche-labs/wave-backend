@@ -20,46 +20,9 @@ export async function seedRemnawaveSettings(prisma: PrismaClient) {
         origin: null,
     };
 
+    // Wave: из OAuth2 остался только Telegram; при запуске старые GitHub/PocketID/Yandex/Keycloak/Generic
+    // стираются из базы (разбор по схеме отбрасывает лишние ключи).
     const DEFAULT_OAUTH2_SETTINGS: TOauth2Settings = {
-        github: {
-            enabled: false,
-            clientId: null,
-            clientSecret: null,
-            allowedEmails: [],
-        },
-        pocketid: {
-            enabled: false,
-            clientId: null,
-            clientSecret: null,
-            plainDomain: null,
-            frontendDomain: null,
-            allowedEmails: [],
-        },
-        yandex: {
-            enabled: false,
-            clientId: null,
-            clientSecret: null,
-            allowedEmails: [],
-        },
-        keycloak: {
-            enabled: false,
-            realm: null,
-            clientId: null,
-            clientSecret: null,
-            keycloakDomain: null,
-            frontendDomain: null,
-            allowedEmails: [],
-        },
-        generic: {
-            enabled: false,
-            clientId: null,
-            clientSecret: null,
-            withPkce: false,
-            authorizationUrl: null,
-            tokenUrl: null,
-            frontendDomain: null,
-            allowedEmails: [],
-        },
         telegram: {
             enabled: false,
             clientId: null,
@@ -176,6 +139,25 @@ export async function seedRemnawaveSettings(prisma: PrismaClient) {
         consola.success('Remnawave settings seeded');
 
         return;
+    }
+
+    // Wave: если вход был только через убранных провайдеров OAuth2 — не запираем владельца, включаем пароль.
+    const current = await prisma.remnawaveSettings.findFirst();
+    if (current) {
+        const isEnabled = (value: unknown) =>
+            !!value && typeof value === 'object' && (value as { enabled?: unknown }).enabled === true;
+        const telegram = (current.oauth2Settings as Record<string, unknown> | null)?.telegram;
+        if (
+            !isEnabled(current.passwordSettings) &&
+            !isEnabled(current.passkeySettings) &&
+            !isEnabled(telegram)
+        ) {
+            consola.warn('No login method left after OAuth2 cleanup, enabling password authentication...');
+            await prisma.remnawaveSettings.update({
+                where: { id: current.id },
+                data: { passwordSettings: DEFAULT_PASSWORD_AUTH_SETTINGS },
+            });
+        }
     }
 
     consola.success('Remnawave settings seeded');

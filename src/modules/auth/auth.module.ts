@@ -1,4 +1,3 @@
-import { HttpModule } from '@nestjs/axios';
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { CqrsModule } from '@nestjs/cqrs';
 import { JwtModule } from '@nestjs/jwt';
@@ -12,7 +11,7 @@ import { InjectRemnawaveSettingsMiddleware } from './middlewares/inject-remnawav
 import { JwtStrategy } from './strategies';
 
 @Module({
-    imports: [CqrsModule, JwtModule.registerAsync(getJWTConfig()), HttpModule],
+    imports: [CqrsModule, JwtModule.registerAsync(getJWTConfig())],
     controllers: [AuthController],
     providers: [JwtStrategy, AuthService, ...COMMANDS],
 })

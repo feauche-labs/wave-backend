@@ -5,12 +5,9 @@ import {
     verifyAuthenticationResponse,
 } from '@simplewebauthn/server';
 import * as arctic from 'arctic';
-import { AxiosError } from 'axios';
 import { createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
-import { catchError, firstValueFrom } from 'rxjs';
 
-import { HttpService } from '@nestjs/axios';
 import { Injectable, Logger } from '@nestjs/common';
 import { CommandBus, QueryBus } from '@nestjs/cqrs';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -52,8 +49,6 @@ import {
 } from './model';
 
 const scryptAsync = promisify(scrypt);
-const REMNAWAVE_CUSTOM_CLAIM_KEY = 'remnawaveAccess';
-const OAUTH2_SCOPES = ['email', 'profile', 'openid'];
 
 @Injectable()
 export class AuthService {
@@ -68,7 +63,6 @@ export class AuthService {
         private readonly queryBus: QueryBus,
         private readonly commandBus: CommandBus,
         private readonly eventEmitter: EventEmitter2,
-        private readonly httpService: HttpService,
     ) {
         this.jwtSecret = this.configService.getOrThrow('APP_SECRET');
         this.jwtLifetime = this.configService.getOrThrow('JWT_AUTH_LIFETIME');
@@ -273,7 +267,7 @@ export class AuthService {
 
             if (adminCount.response > 1) {
                 this.logger.warn(
-                    'Multiple admins found. This should not be possible. Restart Remnawave to clear unknown admins.',
+                    'Multiple admins found. This should not be possible. Restart Wave to clear unknown admins.',
                 );
                 return ok(
                     new GetStatusResponseModel({
@@ -295,16 +289,6 @@ export class AuthService {
                         },
                         oauth2: {
                             providers: {
-                                [OAUTH2_PROVIDERS.GITHUB]:
-                                    remnawaveSettings.oauth2Settings.github.enabled,
-                                [OAUTH2_PROVIDERS.POCKETID]:
-                                    remnawaveSettings.oauth2Settings.pocketid.enabled,
-                                [OAUTH2_PROVIDERS.YANDEX]:
-                                    remnawaveSettings.oauth2Settings.yandex.enabled,
-                                [OAUTH2_PROVIDERS.KEYCLOAK]:
-                                    remnawaveSettings.oauth2Settings.keycloak.enabled,
-                                [OAUTH2_PROVIDERS.GENERIC]:
-                                    remnawaveSettings.oauth2Settings.generic.enabled,
                                 [OAUTH2_PROVIDERS.TELEGRAM]:
                                     remnawaveSettings.oauth2Settings.telegram.enabled,
                             },
@@ -350,73 +334,6 @@ export class AuthService {
             const state = arctic.generateState();
 
             switch (provider) {
-                case OAUTH2_PROVIDERS.GITHUB:
-                    const ghClient = new arctic.GitHub(
-                        remnawaveSettings.oauth2Settings.github.clientId!,
-                        remnawaveSettings.oauth2Settings.github.clientSecret!,
-                        null,
-                    );
-
-                    authorizationURL = ghClient.createAuthorizationURL(state, ['user:email']);
-                    break;
-                case OAUTH2_PROVIDERS.POCKETID:
-                    const pocketIdClient = await this.getGenericOAuth2Client(
-                        remnawaveSettings,
-                        true,
-                    );
-
-                    authorizationURL = pocketIdClient.createAuthorizationURL(
-                        `https://${remnawaveSettings.oauth2Settings.pocketid.plainDomain}/authorize`,
-                        state,
-                        OAUTH2_SCOPES,
-                    );
-                    break;
-                case OAUTH2_PROVIDERS.YANDEX:
-                    const yandexClient = new arctic.Yandex(
-                        remnawaveSettings.oauth2Settings.yandex.clientId!,
-                        remnawaveSettings.oauth2Settings.yandex.clientSecret!,
-                        '',
-                    );
-                    authorizationURL = yandexClient.createAuthorizationURL(state, ['login:email']);
-                    break;
-                case OAUTH2_PROVIDERS.KEYCLOAK:
-                    pkceVerifier = arctic.generateCodeVerifier();
-
-                    const keycloakClient = await this.getKeyCloakClient(remnawaveSettings);
-                    authorizationURL = keycloakClient.createAuthorizationURL(
-                        state,
-                        pkceVerifier,
-                        OAUTH2_SCOPES,
-                    );
-
-                    break;
-                case OAUTH2_PROVIDERS.GENERIC:
-                    const authorizationEndpoint =
-                        remnawaveSettings.oauth2Settings.generic.authorizationUrl!;
-                    const genericOAuth2Client =
-                        await this.getGenericOAuth2Client(remnawaveSettings);
-
-                    switch (remnawaveSettings.oauth2Settings.generic.withPkce) {
-                        case false:
-                            authorizationURL = genericOAuth2Client.createAuthorizationURL(
-                                authorizationEndpoint,
-                                state,
-                                OAUTH2_SCOPES,
-                            );
-                            break;
-                        case true:
-                            pkceVerifier = arctic.generateCodeVerifier();
-
-                            authorizationURL = genericOAuth2Client.createAuthorizationURLWithPKCE(
-                                authorizationEndpoint,
-                                state,
-                                arctic.CodeChallengeMethod.S256,
-                                pkceVerifier,
-                                OAUTH2_SCOPES,
-                            );
-                            break;
-                    }
-                    break;
                 case OAUTH2_PROVIDERS.TELEGRAM: {
                     pkceVerifier = arctic.generateCodeVerifier();
                     const tgClient = this.getTelegramOAuth2Client(remnawaveSettings);
@@ -447,7 +364,7 @@ export class AuthService {
                 }),
             );
         } catch (error) {
-            this.logger.error('GitHub authorization error:', error);
+            this.logger.error('OAuth2 authorization error:', error);
             return fail(ERRORS.OAUTH2_AUTHORIZE_ERROR);
         }
     }
@@ -565,14 +482,7 @@ export class AuthService {
             new GetCachedRemnawaveSettingsQuery(),
         );
 
-        if (
-            ((provider === OAUTH2_PROVIDERS.GENERIC &&
-                settings.oauth2Settings.generic.withPkce &&
-                settings.oauth2Settings.generic.enabled) ||
-                provider === OAUTH2_PROVIDERS.KEYCLOAK ||
-                provider === OAUTH2_PROVIDERS.TELEGRAM) &&
-            !codeVerifier
-        ) {
+        if (provider === OAUTH2_PROVIDERS.TELEGRAM && !codeVerifier) {
             await this.emitFailedLoginAttempt(
                 'Unknown',
                 '–',
@@ -622,16 +532,6 @@ export class AuthService {
     ): Promise<{ email: string | null; hasCustomClaim?: boolean; error?: string }> {
         try {
             switch (provider) {
-                case OAUTH2_PROVIDERS.GITHUB:
-                    return await this.fetchGithubEmail(code, settings);
-                case OAUTH2_PROVIDERS.YANDEX:
-                    return await this.fetchYandexEmail(code, settings);
-                case OAUTH2_PROVIDERS.POCKETID:
-                    return await this.fetchPocketIdEmail(code, settings);
-                case OAUTH2_PROVIDERS.KEYCLOAK:
-                    return await this.fetchKeycloakEmail(code, codeVerifier!, settings);
-                case OAUTH2_PROVIDERS.GENERIC:
-                    return await this.fetchGenericEmail(code, codeVerifier, settings);
                 case OAUTH2_PROVIDERS.TELEGRAM:
                     return await this.fetchTelegramId(code, codeVerifier!, settings);
                 default:
@@ -648,140 +548,9 @@ export class AuthService {
         settings: RemnawaveSettingsEntity,
     ): string[] {
         const map: Record<TOAuth2ProvidersKeys, string[]> = {
-            [OAUTH2_PROVIDERS.GITHUB]: settings.oauth2Settings.github.allowedEmails,
-            [OAUTH2_PROVIDERS.YANDEX]: settings.oauth2Settings.yandex.allowedEmails,
-            [OAUTH2_PROVIDERS.POCKETID]: settings.oauth2Settings.pocketid.allowedEmails,
-            [OAUTH2_PROVIDERS.KEYCLOAK]: settings.oauth2Settings.keycloak.allowedEmails,
-            [OAUTH2_PROVIDERS.GENERIC]: settings.oauth2Settings.generic.allowedEmails,
             [OAUTH2_PROVIDERS.TELEGRAM]: settings.oauth2Settings.telegram.allowedIds,
         };
         return map[provider] ?? [];
-    }
-
-    private async fetchGithubEmail(
-        code: string,
-        settings: RemnawaveSettingsEntity,
-    ): Promise<{ email: string | null; error?: string }> {
-        const client = new arctic.GitHub(
-            settings.oauth2Settings.github.clientId!,
-            settings.oauth2Settings.github.clientSecret!,
-            null,
-        );
-
-        const tokens = await client.validateAuthorizationCode(code);
-
-        const { data } = await firstValueFrom(
-            this.httpService
-                .get<{ email: string; primary: boolean }[]>('https://api.github.com/user/emails', {
-                    headers: {
-                        Authorization: `Bearer ${tokens.accessToken()}`,
-                        'User-Agent': 'Remnawave',
-                    },
-                })
-                .pipe(
-                    catchError((e: AxiosError) => {
-                        throw e.response?.data;
-                    }),
-                ),
-        );
-
-        const email = data?.find((e) => e.primary)?.email ?? null;
-        return { email, error: email ? undefined : 'No primary email found' };
-    }
-
-    private async fetchYandexEmail(
-        code: string,
-        settings: RemnawaveSettingsEntity,
-    ): Promise<{ email: string | null; error?: string }> {
-        const client = new arctic.Yandex(
-            settings.oauth2Settings.yandex.clientId!,
-            settings.oauth2Settings.yandex.clientSecret!,
-            '',
-        );
-
-        const tokens = await client.validateAuthorizationCode(code);
-
-        const { data } = await firstValueFrom(
-            this.httpService
-                .get<{ default_email: string }>('https://login.yandex.ru/info?format=json', {
-                    headers: {
-                        Authorization: `Bearer ${tokens.accessToken()}`,
-                        'User-Agent': 'Remnawave',
-                    },
-                })
-                .pipe(
-                    catchError((e: AxiosError) => {
-                        throw e.response?.data;
-                    }),
-                ),
-        );
-
-        const email = data?.default_email ?? null;
-        return { email, error: email ? undefined : 'No email found' };
-    }
-
-    private async fetchPocketIdEmail(
-        code: string,
-        settings: RemnawaveSettingsEntity,
-    ): Promise<{ email: string | null; hasCustomClaim?: boolean; error?: string }> {
-        const client = await this.getGenericOAuth2Client(settings, true);
-
-        const tokens = await client.validateAuthorizationCode(
-            `https://${settings.oauth2Settings.pocketid.plainDomain}/api/oidc/token`,
-            code,
-            null,
-        );
-
-        return this.extractEmailFromIdToken(tokens.idToken());
-    }
-
-    private async fetchKeycloakEmail(
-        code: string,
-        codeVerifier: string,
-        settings: RemnawaveSettingsEntity,
-    ): Promise<{ email: string | null; hasCustomClaim?: boolean; error?: string }> {
-        const client = await this.getKeyCloakClient(settings);
-
-        const tokens = await client.validateAuthorizationCode(code, codeVerifier);
-
-        return this.extractEmailFromIdToken(tokens.idToken());
-    }
-
-    private async fetchGenericEmail(
-        code: string,
-        codeVerifier: string | null,
-        settings: RemnawaveSettingsEntity,
-    ): Promise<{ email: string | null; hasCustomClaim?: boolean; error?: string }> {
-        if (settings.oauth2Settings.generic.withPkce && !codeVerifier) {
-            return { email: null, error: 'Code verifier required for PKCE' };
-        }
-
-        const client = await this.getGenericOAuth2Client(settings);
-
-        const tokens = await client.validateAuthorizationCode(
-            settings.oauth2Settings.generic.tokenUrl!,
-            code,
-            codeVerifier ?? null,
-        );
-
-        return this.extractEmailFromIdToken(tokens.idToken());
-    }
-
-    private extractEmailFromIdToken(idToken: string): {
-        email: string | null;
-        hasCustomClaim?: boolean;
-        error?: string;
-    } {
-        const claims = arctic.decodeIdToken(idToken);
-        const email = 'email' in claims && typeof claims.email === 'string' ? claims.email : null;
-        const hasCustomClaim =
-            REMNAWAVE_CUSTOM_CLAIM_KEY in claims && claims[REMNAWAVE_CUSTOM_CLAIM_KEY] === true;
-
-        return {
-            email,
-            hasCustomClaim,
-            error: email ? undefined : 'Missing email in ID token',
-        };
     }
 
     private async getAdminCount(): Promise<TResult<number>> {
@@ -1080,40 +849,6 @@ export class AuthService {
         } catch (error) {
             this.logger.error(`Passkey authentication verification error: ${error}`);
             return fail(ERRORS.FORBIDDEN);
-        }
-    }
-
-    private async getKeyCloakClient(settings: RemnawaveSettingsEntity): Promise<arctic.KeyCloak> {
-        return new arctic.KeyCloak(
-            `https://${settings.oauth2Settings.keycloak.keycloakDomain!}/realms/${settings.oauth2Settings.keycloak.realm!}`,
-            settings.oauth2Settings.keycloak.clientId!,
-            settings.oauth2Settings.keycloak.clientSecret!,
-            `https://${settings.oauth2Settings.keycloak.frontendDomain!}/${AUTH_ROUTES.OAUTH2.CALLBACK}/${OAUTH2_PROVIDERS.KEYCLOAK}`,
-        );
-    }
-
-    private async getGenericOAuth2Client(
-        settings: RemnawaveSettingsEntity,
-        isPocketId: boolean = false,
-    ): Promise<arctic.OAuth2Client> {
-        if (isPocketId) {
-            const { clientId, clientSecret, frontendDomain } = settings.oauth2Settings.pocketid;
-            if (!clientId || !clientSecret || !frontendDomain) {
-                throw new Error(
-                    'PocketID OAuth2 config is incomplete (clientId, clientSecret, plainDomain, frontendDomain).',
-                );
-            }
-            const redirectUrl = `https://${frontendDomain}/${AUTH_ROUTES.OAUTH2.CALLBACK}/${OAUTH2_PROVIDERS.POCKETID}`;
-            return new arctic.OAuth2Client(clientId, clientSecret, redirectUrl);
-        } else {
-            const { clientId, clientSecret, frontendDomain } = settings.oauth2Settings.generic;
-            if (!clientId || !clientSecret || !frontendDomain) {
-                throw new Error(
-                    'Generic OAuth2 config is incomplete (clientId, clientSecret, frontendDomain).',
-                );
-            }
-            const redirectUrl = `https://${frontendDomain}/${AUTH_ROUTES.OAUTH2.CALLBACK}/${OAUTH2_PROVIDERS.GENERIC}`;
-            return new arctic.OAuth2Client(clientId, clientSecret, redirectUrl);
         }
     }
 

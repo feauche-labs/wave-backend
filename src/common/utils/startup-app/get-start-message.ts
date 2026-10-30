@@ -15,17 +15,6 @@ export async function getStartMessage() {
             ],
             [chalk.gray('─'.repeat(60))],
             [
-                chalk.cyan('📚 Documentation') +
-                    chalk.gray(' ········ ') +
-                    chalk.white('https://docs.rw'),
-            ],
-            [
-                chalk.green('💬 Community') +
-                    chalk.gray(' ······ ') +
-                    chalk.white('https://t.me/remnawave'),
-            ],
-            [chalk.gray('─'.repeat(60))],
-            [
                 chalk.yellow('🛠️  Rescue CLI') +
                     chalk.gray(' ······ ') +
                     chalk.dim('docker exec -it remnawave cli'),

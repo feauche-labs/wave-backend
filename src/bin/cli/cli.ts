@@ -154,7 +154,7 @@ async function resetCerts() {
         });
         consola.success(`✅ Certs deleted successfully.`);
         consola.warn(
-            `Restart Remnawave to apply changes by running "docker compose down && docker compose up -d".`,
+            `Restart Wave to apply changes by running "docker compose down && docker compose up -d".`,
         );
     } catch (error) {
         consola.error('❌ Failed to reset certs:', error);
@@ -690,7 +690,7 @@ async function main() {
             },
             {
                 value: CLI_ACTIONS.GET_SECRET_KEY_FOR_NODE,
-                label: 'Get SECRET_KEY for a Remnawave Node',
+                label: 'Get SECRET_KEY for a Wave Node',
                 hint: 'Get SECRET_KEY in cases, where you can not get from Panel',
             },
             {

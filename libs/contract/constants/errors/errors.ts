@@ -696,12 +696,12 @@ export const ERRORS = {
     },
     RESERVED_INTERNAL_SQUAD_NAME: {
         code: 'A144',
-        message: 'This name is reserved by Remnawave. Please use a different name.',
+        message: 'This name is reserved by Wave. Please use a different name.',
         httpCode: 400,
     },
     RESERVED_CONFIG_PROFILE_NAME: {
         code: 'A145',
-        message: 'This name is reserved by Remnawave. Please use a different name.',
+        message: 'This name is reserved by Wave. Please use a different name.',
         httpCode: 400,
     },
     UPDATE_CONFIG_PROFILE_ERROR: {
@@ -936,12 +936,12 @@ export const ERRORS = {
     },
     GET_REMNAWAVE_SETTINGS_ERROR: {
         code: 'A192',
-        message: 'Get Remnawave settings error',
+        message: 'Get Wave settings error',
         httpCode: 500,
     },
     UPDATE_REMNAWAVE_SETTINGS_ERROR: {
         code: 'A193',
-        message: 'Update Remnawave settings error',
+        message: 'Update Wave settings error',
         httpCode: 500,
     },
     PASSKEYS_NOT_CONFIGURED: {
@@ -976,7 +976,7 @@ export const ERRORS = {
     },
     VALIDATE_REMNAWAVE_SETTINGS_ERROR: {
         code: 'A199',
-        message: 'Validate Remnawave settings error',
+        message: 'Validate Wave settings error',
         httpCode: 500,
         withMessage: (message: string) => ({
             code: 'A199',
@@ -1066,7 +1066,7 @@ export const ERRORS = {
     },
     INVALID_REMNAWAVE_INJECTOR: {
         code: 'A216',
-        message: 'Invalid Remnawave injector',
+        message: 'Invalid Wave injector',
         httpCode: 400,
     },
     JOB_CREATION_FAILED: {

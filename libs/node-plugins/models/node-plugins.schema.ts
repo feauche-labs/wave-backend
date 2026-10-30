@@ -131,7 +131,7 @@ export const TorrentBlockerPluginSchema = z.object({
         .optional()
         .meta({
             title: 'Rule Placement',
-            markdownDescription: `The position of the rule which Remnawave will inject into the routing.rules array. The default is 0. ${DOCS_LINK}`,
+            markdownDescription: `The position of the rule which Wave will inject into the routing.rules array. The default is 0. ${DOCS_LINK}`,
         }),
 });
 

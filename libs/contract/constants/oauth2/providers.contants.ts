@@ -1,10 +1,6 @@
+// Wave: только Telegram — остальные провайдеры OAuth2 убраны.
 export const OAUTH2_PROVIDERS = {
     TELEGRAM: 'telegram',
-    GITHUB: 'github',
-    POCKETID: 'pocketid',
-    YANDEX: 'yandex',
-    KEYCLOAK: 'keycloak',
-    GENERIC: 'generic',
 } as const;
 
 export type TOAuth2Providers = [keyof typeof OAUTH2_PROVIDERS][number];
