@@ -34,14 +34,8 @@ export const WAVE_ENV_KEYS = {
     EXPIRATION_NOTIFICATIONS: {},
     NOT_CONNECTED_USERS_NOTIFICATIONS_ENABLED: {},
     NOT_CONNECTED_USERS_NOTIFICATIONS_AFTER_HOURS: {},
-    // Данные и ссылки
-    SERVICE_CLEAN_USAGE_HISTORY: {},
-    SERVICE_DISABLE_USER_USAGE_RECORDS: {},
-    SHORT_UUID_LENGTH: {},
-    SHORT_UUID_METHOD: {},
-    SHORT_UUID_CUSTOM_PATTERN: {},
-    METRICS_USER: {},
-    METRICS_PASS: { secret: true },
+    // История трафика, вид ссылок подписки и доступ к метрикам — нарочно не здесь: меняются редко,
+    // а ошибка незаметна и бьёт по всем пользователям. Они, как в Remnawave, только в .env.
     // Вход
     JWT_AUTH_LIFETIME: {},
 } as const satisfies Record<string, { secret?: boolean }>;

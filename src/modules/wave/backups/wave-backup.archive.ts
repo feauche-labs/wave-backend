@@ -44,7 +44,8 @@ export async function encryptBackup(
     const iv = randomBytes(12);
     const key = await scryptAsync(password, salt, 32, SCRYPT);
     const cipher = createCipheriv('aes-256-gcm', key, iv);
-    await writeFile(output, Buffer.concat([MAGIC, salt, iv]));
+    // Только для панели: в копии база и секреты.
+    await writeFile(output, Buffer.concat([MAGIC, salt, iv]), { mode: 0o600 });
     await pipeline(createReadStream(input), cipher, createWriteStream(output, { flags: 'a' }));
     await appendFile(output, cipher.getAuthTag());
 }

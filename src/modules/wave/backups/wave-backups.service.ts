@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { createHmac, scrypt, timingSafeEqual } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, openAsBlob, readFileSync } from 'node:fs';
 import {
+    chmod,
     copyFile,
     mkdir,
     mkdtemp,
@@ -108,6 +109,9 @@ const ARCHIVE_RE = /\.(tar\.gz|tgz|tar\.gz\.enc)$/;
 const SAFE_NAME_RE = /^[\w.-]+$/;
 const TELEGRAM_PART = 45 * 1024 * 1024;
 const PANEL_ENV_SKIP = /^(DATABASE_URL|REDIS_|__RW_METADATA_|APP_PORT|METRICS_PORT)/;
+/** В копиях база и секреты панели: файлы и папка — только для неё самой. */
+const PRIVATE_FILE = 0o600;
+const PRIVATE_DIR = 0o700;
 
 /** Wave: резервные копии — создание, расписание, Telegram, скачивание, загрузка и восстановление. */
 @Injectable()
@@ -137,7 +141,7 @@ export class WaveBackupsService {
         freeBytes: number | null;
         persistent: boolean | null;
     }> {
-        await mkdir(this.dir, { recursive: true });
+        await this.ensureDir();
         let freeBytes: number | null = null;
         try {
             const fs = await statfs(this.dir);
@@ -288,7 +292,7 @@ export class WaveBackupsService {
     // ── Список ─────────────────────────────────────────────────────────────────────────
 
     public async list(): Promise<IWaveBackupMeta[]> {
-        await mkdir(this.dir, { recursive: true });
+        await this.ensureDir();
         const files = (await readdir(this.dir)).filter((name) => ARCHIVE_RE.test(name));
         const items = await Promise.all(files.map((name) => this.readMeta(name)));
         return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -320,7 +324,9 @@ export class WaveBackupsService {
     }
 
     private async writeMeta(meta: IWaveBackupMeta): Promise<void> {
-        await writeFile(this.metaPath(meta.name), JSON.stringify(meta, null, 2));
+        await writeFile(this.metaPath(meta.name), JSON.stringify(meta, null, 2), {
+            mode: PRIVATE_FILE,
+        });
     }
 
     private resolveName(name: string): string {
@@ -375,7 +381,7 @@ export class WaveBackupsService {
 
     private async createNow(kind: TWaveBackupKind): Promise<IWaveBackupMeta> {
         const settings = await this.getSettings();
-        await mkdir(this.dir, { recursive: true });
+        await this.ensureDir();
         const work = await mkdtemp(join(tmpdir(), 'wave-backup-'));
         try {
             const createdAt = new Date();
@@ -394,7 +400,9 @@ export class WaveBackupsService {
                 verified = await this.verifyDump(join(content, 'database.dump'), 'custom');
             }
 
-            await writeFile(join(content, 'panel.env'), formatEnvFile(this.panelEnv()));
+            await writeFile(join(content, 'panel.env'), formatEnvFile(this.panelEnv()), {
+                mode: PRIVATE_FILE,
+            });
             await writeFile(
                 join(content, 'wave-backup.json'),
                 JSON.stringify(
@@ -618,7 +626,7 @@ export class WaveBackupsService {
     // ── Загрузка своей копии (в том числе от remnawave.sh) ─────────────────────────────
 
     public async upload(tmpFile: string, originalName: string): Promise<IWaveBackupMeta> {
-        await mkdir(this.dir, { recursive: true });
+        await this.ensureDir();
         const clean =
             basename(originalName)
                 .replace(/[^\w.-]+/g, '_')
@@ -1043,6 +1051,14 @@ export class WaveBackupsService {
             await copyFile(from, to);
             await rm(from, { force: true });
         }
+        // В копии база и секреты панели — читать может только сама панель.
+        await chmod(to, PRIVATE_FILE);
+    }
+
+    /** Папка копий — только для панели (0700). Права ставим и на уже существующую папку. */
+    private async ensureDir(): Promise<void> {
+        await mkdir(this.dir, { recursive: true, mode: PRIVATE_DIR });
+        await chmod(this.dir, PRIVATE_DIR).catch(() => undefined);
     }
 
     private describeError(error: unknown): string {
