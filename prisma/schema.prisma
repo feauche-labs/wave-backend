@@ -664,3 +664,12 @@ model TorrentBlockerReports {
 
   @@map("torrent_blocker_reports")
 }
+
+/// Wave: свои настройки панели (ключ → значение JSON). Отдельная таблица — Remnawave её не знает и не трогает.
+model WaveSetting {
+  key       String   @id
+  value     Json
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@map("wave_settings")
+}

@@ -18,6 +18,7 @@ import { disableFrontend } from '@common/utils/startup-app/is-development';
 import { IntegrationModules } from '@integration-modules/integration-modules';
 
 import { RemnawaveModules } from '@modules/remnawave-backend.modules';
+import { WaveCoreModule } from '@modules/wave/wave-core.module';
 
 import { QueueModule } from '@queue/queue.module';
 
@@ -28,6 +29,7 @@ const HASHED = /-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/i;
         RawCacheModule,
         CommonConfigModule,
         PrismaModule,
+        WaveCoreModule,
         ClsModule.forRoot({
             plugins: [
                 new ClsPluginTransactional({
