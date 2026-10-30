@@ -673,3 +673,22 @@ model WaveSetting {
 
   @@map("wave_settings")
 }
+
+/// Wave: журнал действий — кто, что и когда менял (администратор или токен API). Тело запросов не хранится.
+model WaveAuditLog {
+  id         BigInt   @id @default(autoincrement())
+  createdAt  DateTime @default(now()) @map("created_at")
+  actorType  String   @map("actor_type")
+  actorName  String?  @map("actor_name")
+  actorUuid  String?  @map("actor_uuid")
+  action     String
+  method     String
+  path       String
+  target     String?
+  ip         String?
+  status     Int
+  durationMs Int      @map("duration_ms")
+
+  @@index([createdAt])
+  @@map("wave_audit_log")
+}

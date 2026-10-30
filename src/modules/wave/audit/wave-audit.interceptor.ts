@@ -1,0 +1,168 @@
+import { Request } from 'express';
+import { Observable, tap } from 'rxjs';
+
+import {
+    CallHandler,
+    ExecutionContext,
+    HttpException,
+    Injectable,
+    NestInterceptor,
+} from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+
+import { ROLE } from '@libs/contracts/constants';
+
+import type { IJWTAuthPayload } from '@modules/auth/interfaces';
+
+import { WaveAuditService } from './wave-audit.service';
+
+/** Ключ метаданных @ApiOperation (DECORATORS.API_OPERATION в @nestjs/swagger) — там описание действия. */
+const API_OPERATION_KEY = 'swagger/apiOperation';
+
+/** Свои действия Wave — у них нет описания из справочника Remnawave. */
+const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
+    { method: 'PUT', path: /^\/api\/wave\/settings\/env$/, action: 'Changed panel settings' },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/settings\/telegram\/test$/,
+        action: 'Sent a test Telegram message',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/settings\/webhook\/test$/,
+        action: 'Sent a test webhook event',
+    },
+    { method: 'POST', path: /^\/api\/wave\/backups$/, action: 'Created a backup' },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/backups\/settings$/,
+        action: 'Changed the backup schedule',
+    },
+    { method: 'POST', path: /^\/api\/wave\/backups\/upload$/, action: 'Uploaded a backup' },
+    { method: 'POST', path: /^\/api\/wave\/backups\/[^/]+\/link$/, action: 'Downloaded a backup' },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/backups\/[^/]+\/restore$/,
+        action: 'Restored the panel from a backup',
+    },
+    { method: 'DELETE', path: /^\/api\/wave\/backups\/[^/]+$/, action: 'Deleted a backup' },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/admin\/credentials$/,
+        action: 'Changed the login or password',
+    },
+    { method: 'PUT', path: /^\/api\/wave\/setup\/done$/, action: 'Finished the first setup' },
+];
+
+/** Шумные запросы, которые действиями не являются. */
+const SKIP = [/^\/api\/wave\/settings\/language$/, /^\/api\/auth\/(status|refresh)/];
+
+/**
+ * Wave: журнал действий. Записывает каждый запрос, который что-то меняет (POST/PUT/PATCH/DELETE):
+ * кто (администратор или токен API), что (описание из справочника), над чем, IP, получилось ли.
+ * Тело запроса не сохраняется — пароли и токены в журнал не попадают.
+ */
+@Injectable()
+export class WaveAuditInterceptor implements NestInterceptor {
+    constructor(
+        private readonly audit: WaveAuditService,
+        private readonly reflector: Reflector,
+    ) {}
+
+    async intercept(context: ExecutionContext, next: CallHandler): Promise<Observable<unknown>> {
+        if (context.getType() !== 'http') return next.handle();
+
+        const request = context
+            .switchToHttp()
+            .getRequest<{ clientIp?: string; user?: IJWTAuthPayload } & Request>();
+        const method = request.method.toUpperCase();
+        const path = (request.originalUrl ?? request.url).split('?')[0];
+        if (
+            !['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) ||
+            SKIP.some((re) => re.test(path))
+        ) {
+            return next.handle();
+        }
+
+        const user = request.user;
+        const isAuth = path.startsWith('/api/auth/');
+        if (!user && !isAuth) return next.handle();
+
+        const operation = this.reflector.get<{ summary?: string } | undefined>(
+            API_OPERATION_KEY,
+            context.getHandler(),
+        );
+        const action =
+            WAVE_ACTIONS.find((item) => item.method === method && item.path.test(path))?.action ??
+            operation?.summary ??
+            `${method} ${path}`;
+
+        const params = request.params as Record<string, string | undefined>;
+        const body = (request.body ?? {}) as Record<string, unknown>;
+        const uuid = params.uuid ?? params.userId ?? params.id;
+        // Имя удаляемого объекта узнаём до удаления.
+        const resolvedBefore = uuid ? await this.audit.resolveTarget(path, uuid) : null;
+
+        let actorType: 'admin' | 'api' | 'guest' = 'guest';
+        let actorName: null | string = null;
+        if (user?.role === ROLE.ADMIN) {
+            actorType = 'admin';
+            actorName = user.username;
+        } else if (user?.role === ROLE.API && user.uuid) {
+            actorType = 'api';
+            actorName = await this.audit.tokenName(user.uuid);
+        } else if (isAuth && typeof body.username === 'string') {
+            actorName = body.username.slice(0, 100);
+        }
+
+        const started = Date.now();
+        const write = (status: number, response?: unknown) => {
+            const result = (response as { response?: Record<string, unknown> } | undefined)
+                ?.response;
+            const fromResponse =
+                result && typeof result === 'object'
+                    ? ((result.username ?? result.name ?? result.remark ?? result.tag) as
+                          | string
+                          | undefined)
+                    : undefined;
+            const changedKeys =
+                path === '/api/wave/settings/env' && body.values && typeof body.values === 'object'
+                    ? Object.keys(body.values).join(', ')
+                    : null;
+            const bulk = Array.isArray(body.uuids) ? `×${body.uuids.length}` : null;
+            const target =
+                resolvedBefore ??
+                (typeof fromResponse === 'string' ? fromResponse : null) ??
+                params.name ??
+                changedKeys ??
+                bulk ??
+                uuid ??
+                (typeof body.username === 'string' && !isAuth ? body.username : null);
+
+            this.audit.record({
+                actorType,
+                actorName,
+                actorUuid: user?.uuid ?? null,
+                action,
+                method,
+                path: path.slice(0, 300),
+                target: target ? String(target) : null,
+                ip: request.clientIp ?? request.ip ?? null,
+                status,
+                durationMs: Date.now() - started,
+            });
+        };
+
+        return next.handle().pipe(
+            tap({
+                next: (response) =>
+                    write(
+                        context.switchToHttp().getResponse<{ statusCode: number }>().statusCode,
+                        response,
+                    ),
+                error: (error: unknown) =>
+                    write(error instanceof HttpException ? error.getStatus() : 500),
+            }),
+        );
+    }
+}

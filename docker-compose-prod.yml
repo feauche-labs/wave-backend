@@ -25,6 +25,8 @@ services:
     <<: [*common, *logging, *env]
     volumes:
       - valkey-socket:/var/run/valkey
+      # Wave: резервные копии панели — на отдельном томе, чтобы пережить обновление контейнера.
+      - wave-backups:/var/lib/wave/backups
     ports:
       - 127.0.0.1:3000:${APP_PORT:-3000}
       - 127.0.0.1:3001:${METRICS_PORT:-3001}
@@ -92,6 +94,10 @@ networks:
 volumes:
   remnawave-db-data:
     name: remnawave-db-data
+    driver: local
+    external: false
+  wave-backups:
+    name: wave-backups
     driver: local
     external: false
   valkey-socket:

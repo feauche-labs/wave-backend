@@ -1,13 +1,33 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { CqrsModule } from '@nestjs/cqrs';
 
+import { WaveAuditInterceptor } from './audit/wave-audit.interceptor';
+import { WaveAuditService } from './audit/wave-audit.service';
+import { WaveBackupsModule } from './backups/wave-backups.module';
+import { WaveEnvService } from './wave-env.service';
+import { WaveMaintenanceMiddleware } from './wave-maintenance.middleware';
+import { WaveSetupService } from './wave-setup.service';
 import { WaveController } from './wave.controller';
 import { WaveService } from './wave.service';
 
 @Module({
     // CqrsModule — для проверки входа (JwtDefaultGuard ищет администратора через QueryBus).
-    imports: [CqrsModule],
+    imports: [CqrsModule, WaveBackupsModule],
     controllers: [WaveController],
-    providers: [WaveService],
+    providers: [
+        WaveService,
+        WaveEnvService,
+        WaveAuditService,
+        WaveSetupService,
+        // Журнал действий — для всех запросов API, что-то меняющих.
+        { provide: APP_INTERCEPTOR, useClass: WaveAuditInterceptor },
+    ],
 })
-export class WaveModule {}
+export class WaveModule implements NestModule {
+    configure(consumer: MiddlewareConsumer): void {
+        consumer
+            .apply(WaveMaintenanceMiddleware)
+            .forRoutes({ path: '{*splat}', method: RequestMethod.ALL });
+    }
+}

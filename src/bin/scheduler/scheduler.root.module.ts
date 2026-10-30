@@ -17,6 +17,8 @@ import { HealthModule } from '@integration-modules/health/health.module';
 import { PrometheusReporterModule } from '@integration-modules/prometheus-reporter/prometheus-reporter.module';
 
 import { RemnawaveModules } from '@modules/remnawave-backend.modules';
+import { WaveBackupsSchedulerModule } from '@modules/wave/backups/wave-backups.module';
+import { WaveCoreModule } from '@modules/wave/wave-core.module';
 
 import { SchedulerModule } from '@scheduler/scheduler.module';
 
@@ -25,6 +27,8 @@ import { SchedulerModule } from '@scheduler/scheduler.module';
         RawCacheModule,
         CommonConfigModule,
         PrismaModule,
+        WaveCoreModule,
+        WaveBackupsSchedulerModule,
         ClsModule.forRoot({
             plugins: [
                 new ClsPluginTransactional({

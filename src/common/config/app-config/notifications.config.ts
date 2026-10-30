@@ -76,11 +76,32 @@ export default registerAs('notifications', (): NotificationsConfig => {
     const configPath = isProduction() ? PRODUCTION_CONFIG_PATH : LOCAL_CONFIG_FILENAME;
 
     if (!existsSync(configPath)) {
-        return { events: {} };
+        return withWaveTelegramEvents({ events: {} });
     }
 
     const content = readFileSync(configPath, 'utf8');
     const raw = load(content, { schema: YAML_MERGE_SCHEMA });
 
-    return validateConfig(raw);
+    return withWaveTelegramEvents(validateConfig(raw));
 });
+
+/** Wave: события, выключенные для Telegram на странице настроек (WAVE_NOTIFICATIONS_EVENTS), — поверх файла. */
+function withWaveTelegramEvents(config: NotificationsConfig): NotificationsConfig {
+    let overrides: Record<string, boolean> = {};
+    try {
+        overrides = JSON.parse(process.env.WAVE_NOTIFICATIONS_EVENTS || '{}');
+    } catch {
+        return config;
+    }
+    for (const [event, telegram] of Object.entries(overrides)) {
+        if (typeof telegram !== 'boolean' || !(ALL_EVENTS as readonly string[]).includes(event))
+            continue;
+        const current = config.events[event as keyof typeof config.events];
+        config.events[event as keyof typeof config.events] = {
+            webhook: current?.webhook ?? true,
+            additionalWebhookUrls: current?.additionalWebhookUrls,
+            telegram,
+        };
+    }
+    return config;
+}
