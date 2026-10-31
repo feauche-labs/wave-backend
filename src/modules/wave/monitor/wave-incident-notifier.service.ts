@@ -129,6 +129,15 @@ export class WaveIncidentNotifierService {
                       ? 'back'
                       : 'closed',
             since: member.openedAt,
+            ...(member.details?.payment
+                ? {
+                      payment: {
+                          overdue: Boolean(
+                              (member.details.payment as { overdue?: boolean }).overdue,
+                          ),
+                      },
+                  }
+                : {}),
         }));
         const inWave = new Set(members.map((member) => member.nodeUuid));
         const [type, value] = (wave.groupKey ?? '').split(':');

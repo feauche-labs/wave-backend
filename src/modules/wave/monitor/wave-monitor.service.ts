@@ -19,6 +19,7 @@ import {
     WAVE_RESOURCE_KINDS,
 } from './wave-monitor.types';
 import { WaveNodeMetricsService } from './wave-node-metrics.service';
+import { findPaymentHint } from './wave-payment-hint';
 
 const TICK_MS = 10_000;
 const METRICS_MS = 60_000;
@@ -191,6 +192,12 @@ export class WaveMonitorService implements OnApplicationBootstrap, OnModuleDestr
               ? { key: `country:${node.countryCode}`, name: countryName(node.countryCode) }
               : null;
 
+        // Нода не отвечает, а оплата её сервера просрочена или подходит к сроку — подскажем проверить оплату.
+        const payment =
+            kind === 'node_down'
+                ? await findPaymentHint(this.prisma, node.uuid).catch(() => null)
+                : null;
+
         const incident = await this.incidents.create({
             kind,
             severity: WAVE_INCIDENT_SEVERITY[kind],
@@ -205,6 +212,7 @@ export class WaveMonitorService implements OnApplicationBootstrap, OnModuleDestr
                 address: node.port ? `${node.address}:${node.port}` : node.address,
                 countryCode: node.countryCode,
                 providerName: node.providerName,
+                ...(payment ? { payment } : {}),
                 ...((WAVE_RESOURCE_KINDS as readonly string[]).includes(kind)
                     ? { minutes: settings.resourceMinutes }
                     : {}),

@@ -28,6 +28,53 @@ export function timeIn(date: Date, timeZone: string): string {
     }
 }
 
+/** «30 ноября, 16:00» в поясе панели — дата срока без «через час» (такие слова устаревают). */
+export function dateTimeIn(date: Date, timeZone: string): string {
+    try {
+        return new Intl.DateTimeFormat(ru() ? 'ru-RU' : 'en-GB', {
+            day: 'numeric',
+            month: 'long',
+            hour: '2-digit',
+            minute: '2-digit',
+            timeZone,
+        })
+            .format(date)
+            .replace(' в ', ', ');
+    } catch {
+        return date.toISOString().slice(0, 16).replace('T', ' ');
+    }
+}
+
+interface IPaymentHint {
+    kind: 'rent' | 'server';
+    overdue: boolean;
+    paidUntil: string;
+    providerName: null | string;
+    title: string;
+}
+
+/**
+ * Подсказка про оплату к событию «Нода не на связи» (окно оплаты, как в nodeservice). Проверок блокировок ещё нет,
+ * поэтому это «проверьте оплату», а не вывод.
+ */
+export function paymentHintLine(payment: unknown, timeZone: string): null | string {
+    const p = payment as IPaymentHint | null | undefined;
+    if (!p || !p.paidUntil) return null;
+    const what =
+        p.kind === 'rent' ? tl('Rent', 'Оплата аренды') : tl('Server payment', 'Оплата сервера');
+    const where = `«${esc(p.title)}»${p.providerName ? ` · ${esc(p.providerName)}` : ''}`;
+    const when = dateTimeIn(new Date(p.paidUntil), timeZone);
+    return p.overdue
+        ? `💳 <b>${what} ${tl('is overdue since', 'просрочена с')} ${when}</b> — ${tl(
+              'check whether this is the reason',
+              'проверьте, не в этом ли причина',
+          )}. ${where}`
+        : `💳 <b>${tl('Payment due', 'Срок оплаты')}: ${when}</b> — ${tl(
+              'check the payment: the provider may cut off a bit earlier',
+              'проверьте оплату: у провайдера деньги могут кончиться чуть раньше',
+          )}. ${where}`;
+}
+
 /** Сколько длилось — словами: «меньше минуты», «1 мин 30 с», «12 мин», «2 ч 5 мин». */
 export function duration(seconds: number): string {
     const sec = Math.max(0, Math.floor(seconds));
@@ -89,13 +136,16 @@ export function openMessage(incident: IWaveIncident, timeZone: string, repeat = 
     if (d.providerName) body.push(line(tl('Provider', 'Провайдер'), esc(d.providerName)));
 
     switch (incident.kind) {
-        case 'node_down':
+        case 'node_down': {
             if (d.reason)
                 body.push(line(tl('Reason', 'Причина'), esc(String(d.reason).slice(0, 200))));
             if (d.onlineBefore !== null && d.onlineBefore !== undefined) {
                 body.push(line(tl('Online before', 'Онлайн до сбоя'), num(d.onlineBefore)));
             }
+            const payment = paymentHintLine(d.payment, timeZone);
+            if (payment) body.push('', payment);
             break;
+        }
         case 'cpu_high':
             body.push(
                 line(
@@ -261,6 +311,8 @@ export interface IWaveGroupNode {
     since?: Date;
     /** down — не на связи; back — вернулась сама; closed — её событие закрыли вручную; up — на связи. */
     state: 'back' | 'closed' | 'down' | 'up';
+    /** Оплата этой ноды в «окне оплаты»: просрочена или подходит к сроку. */
+    payment?: { overdue: boolean };
 }
 
 const manualBy = (incident: IWaveIncident) =>
@@ -303,7 +355,11 @@ export function waveMessage(
         .map((node) => {
             switch (node.state) {
                 case 'down':
-                    return `🔴 <b>${esc(node.name)}</b> — ${tl('since', 'с')} ${node.since ? timeIn(node.since, timeZone) : '—'}`;
+                    return `🔴 <b>${esc(node.name)}</b> — ${tl('since', 'с')} ${node.since ? timeIn(node.since, timeZone) : '—'}${
+                        node.payment
+                            ? ` · 💳 ${node.payment.overdue ? tl('payment overdue', 'оплата просрочена') : tl('payment due soon', 'срок оплаты близко')}`
+                            : ''
+                    }`;
                 case 'closed':
                     return `⚪ <b>${esc(node.name)}</b> — ${tl('closed manually', 'закрыто вручную')}`;
                 case 'back':
@@ -313,7 +369,18 @@ export function waveMessage(
             }
         });
     const footer = `${tl('the wave started at', 'волна началась в')} ${timeIn(wave.openedAt, timeZone)}`;
-    return [head, summary, '', ...rows, '', `<i>${esc(footer)}</i>`].join('\n');
+    // Сбой сразу у нескольких — оплата не в заголовке, только «заодно проверьте» (правило из nodeservice).
+    const paymentNote =
+        !finished && nodes.some((node) => node.state === 'down' && node.payment)
+            ? [
+                  '',
+                  `💳 ${tl(
+                      'Also check the payment of the marked nodes.',
+                      'Заодно проверьте оплату у отмеченных нод.',
+                  )}`,
+              ]
+            : [];
+    return [head, summary, '', ...rows, ...paymentNote, '', `<i>${esc(footer)}</i>`].join('\n');
 }
 
 export function waveEndMessage(wave: IWaveIncident): string {
