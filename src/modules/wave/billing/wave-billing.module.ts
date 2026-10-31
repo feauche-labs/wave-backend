@@ -7,6 +7,7 @@ import { WaveBillingRatesService } from './wave-billing-rates.service';
 import { WaveBillingTelegramService } from './wave-billing-telegram.service';
 import { WaveBillingController } from './wave-billing.controller';
 import { WaveBillingService } from './wave-billing.service';
+import { WaveProviderIconsService } from './wave-provider-icons.service';
 
 const SHARED = [WaveBillingService, WaveBillingRatesService, WaveMonitorSettingsService];
 
@@ -15,7 +16,7 @@ const SHARED = [WaveBillingService, WaveBillingRatesService, WaveMonitorSettings
     // CqrsModule — для проверки входа (JwtDefaultGuard ищет администратора через QueryBus).
     imports: [CqrsModule],
     controllers: [WaveBillingController],
-    providers: SHARED,
+    providers: [...SHARED, WaveProviderIconsService],
     exports: [WaveBillingService],
 })
 export class WaveBillingModule {}

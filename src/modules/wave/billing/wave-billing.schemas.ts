@@ -65,3 +65,14 @@ export const waveBillingArchiveSchema = z.object({ archived: z.boolean() });
 export const waveBillingNoteSchema = z.object({
     note: z.string().trim().max(2000).nullable(),
 });
+
+/** Превью иконки провайдера: сайт и, по желанию, своя ссылка на картинку. */
+export const waveProviderIconPreviewSchema = z.object({
+    siteUrl: z.string().trim().max(500).default(''),
+    iconUrl: z.string().trim().max(1000).nullable().optional(),
+});
+
+/** Найти иконку заново: iconUrl — своя ссылка; null — искать на сайте; нет поля — как было. */
+export const waveProviderIconRefreshSchema = z.object({
+    iconUrl: z.string().trim().max(1000).nullable().optional(),
+});

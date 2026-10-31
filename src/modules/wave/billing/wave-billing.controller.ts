@@ -36,8 +36,11 @@ import {
     waveBillingNoteSchema,
     waveBillingPaymentUpdateSchema,
     waveBillingUpsertSchema,
+    waveProviderIconPreviewSchema,
+    waveProviderIconRefreshSchema,
 } from './wave-billing.schemas';
 import { WaveBillingService } from './wave-billing.service';
+import { WaveProviderIconsService } from './wave-provider-icons.service';
 
 /** Разбор тела запроса по схеме: ошибка — 400 с понятным текстом. */
 function parse<T extends z.ZodType>(schema: T, body: unknown): z.infer<T> {
@@ -62,7 +65,10 @@ const tz = (value?: string) => (value && value.length <= 64 ? value : undefined)
 @UseFilters(HttpExceptionFilter)
 @Controller('wave/billing')
 export class WaveBillingController {
-    constructor(private readonly billing: WaveBillingService) {}
+    constructor(
+        private readonly billing: WaveBillingService,
+        private readonly icons: WaveProviderIconsService,
+    ) {}
 
     @Get('items')
     @HttpCode(HttpStatus.OK)
@@ -173,6 +179,31 @@ export class WaveBillingController {
     @HttpCode(HttpStatus.OK)
     async providers() {
         return { response: await this.billing.providers() };
+    }
+
+    @Get('providers/icons')
+    @HttpCode(HttpStatus.OK)
+    async providerIcons() {
+        return { response: { items: await this.icons.icons() } };
+    }
+
+    @Post('providers/icon-preview')
+    @HttpCode(HttpStatus.OK)
+    async providerIconPreview(@Body() body: unknown) {
+        const { siteUrl, iconUrl } = parse(waveProviderIconPreviewSchema, body);
+        return { response: await this.icons.preview(siteUrl, iconUrl || null) };
+    }
+
+    @Post('providers/:uuid/icon')
+    @HttpCode(HttpStatus.OK)
+    async providerIcon(@Param('uuid', ParseUUIDPipe) uuid: string, @Body() body: unknown) {
+        const { iconUrl } = parse(waveProviderIconRefreshSchema, body);
+        return {
+            response: await this.icons.refresh(
+                uuid,
+                iconUrl === undefined ? undefined : iconUrl || null,
+            ),
+        };
     }
 
     @Put('providers/:uuid/note')

@@ -106,10 +106,20 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
         path: /^\/api\/wave\/billing\/providers\/[^/]+\/note$/,
         action: 'Changed a provider note',
     },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/billing\/providers\/[^/]+\/icon$/,
+        action: 'Updated a provider icon',
+    },
 ];
 
 /** Шумные запросы, которые действиями не являются. */
-const SKIP = [/^\/api\/wave\/settings\/language$/, /^\/api\/auth\/(status|refresh)/];
+const SKIP = [
+    /^\/api\/wave\/settings\/language$/,
+    /^\/api\/auth\/(status|refresh)/,
+    // Превью иконки провайдера ничего не меняет.
+    /^\/api\/wave\/billing\/providers\/icon-preview$/,
+];
 
 /**
  * Wave: журнал действий. Записывает каждый запрос, который что-то меняет (POST/PUT/PATCH/DELETE):
