@@ -52,6 +52,60 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
         action: 'Changed the login or password',
     },
     { method: 'PUT', path: /^\/api\/wave\/setup\/done$/, action: 'Finished the first setup' },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/incidents\/[^/]+\/close$/,
+        action: 'Closed a node event',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/incidents\/actions\/delete-resolved$/,
+        action: 'Deleted finished node events',
+    },
+    { method: 'DELETE', path: /^\/api\/wave\/incidents\/[^/]+$/, action: 'Deleted a node event' },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/monitoring\/settings$/,
+        action: 'Changed monitoring settings',
+    },
+    { method: 'PUT', path: /^\/api\/wave\/nodes\/folders$/, action: 'Changed node folders' },
+    { method: 'POST', path: /^\/api\/wave\/billing\/items$/, action: 'Added a payment' },
+    { method: 'PUT', path: /^\/api\/wave\/billing\/items\/[^/]+$/, action: 'Changed a payment' },
+    {
+        method: 'DELETE',
+        path: /^\/api\/wave\/billing\/items\/[^/]+$/,
+        action: 'Deleted a payment',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/billing\/items\/[^/]+\/archive$/,
+        action: 'Moved a payment to or from the archive',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/billing\/items\/[^/]+\/extend$/,
+        action: 'Extended a payment',
+    },
+    {
+        method: 'PATCH',
+        path: /^\/api\/wave\/billing\/payments\/[^/]+$/,
+        action: 'Changed a payment record',
+    },
+    {
+        method: 'DELETE',
+        path: /^\/api\/wave\/billing\/payments\/[^/]+$/,
+        action: 'Undid a payment extension',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/billing\/import$/,
+        action: 'Imported payments from node billing',
+    },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/billing\/providers\/[^/]+\/note$/,
+        action: 'Changed a provider note',
+    },
 ];
 
 /** Шумные запросы, которые действиями не являются. */
@@ -121,9 +175,11 @@ export class WaveAuditInterceptor implements NestInterceptor {
                 ?.response;
             const fromResponse =
                 result && typeof result === 'object'
-                    ? ((result.username ?? result.name ?? result.remark ?? result.tag) as
-                          | string
-                          | undefined)
+                    ? ((result.username ??
+                          result.name ??
+                          result.remark ??
+                          result.tag ??
+                          result.title) as string | undefined)
                     : undefined;
             const changedKeys =
                 path === '/api/wave/settings/env' && body.values && typeof body.values === 'object'

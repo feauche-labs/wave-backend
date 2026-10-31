@@ -91,7 +91,7 @@ function withWaveTelegramEvents(config: NotificationsConfig): NotificationsConfi
     try {
         overrides = JSON.parse(process.env.WAVE_NOTIFICATIONS_EVENTS || '{}');
     } catch {
-        return config;
+        overrides = {};
     }
     for (const [event, telegram] of Object.entries(overrides)) {
         if (typeof telegram !== 'boolean' || !(ALL_EVENTS as readonly string[]).includes(event))
@@ -101,6 +101,20 @@ function withWaveTelegramEvents(config: NotificationsConfig): NotificationsConfi
             webhook: current?.webhook ?? true,
             additionalWebhookUrls: current?.additionalWebhookUrls,
             telegram,
+        };
+    }
+    // О связи с нодой в Telegram пишет мониторинг Wave (с подтверждением, без «дребезга»), об оплатах — биллинг
+    // Wave: свои сообщения Ремны об этом выключены, иначе пришло бы два. В вебхук они уходят как раньше.
+    for (const event of [
+        EVENTS.NODE.CONNECTION_LOST,
+        EVENTS.NODE.CONNECTION_RESTORED,
+        ...Object.values(EVENTS.CRM),
+    ]) {
+        const current = config.events[event];
+        config.events[event] = {
+            webhook: current?.webhook ?? true,
+            additionalWebhookUrls: current?.additionalWebhookUrls,
+            telegram: false,
         };
     }
     return config;

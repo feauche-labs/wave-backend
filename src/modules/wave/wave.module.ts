@@ -5,6 +5,8 @@ import { CqrsModule } from '@nestjs/cqrs';
 import { WaveAuditInterceptor } from './audit/wave-audit.interceptor';
 import { WaveAuditService } from './audit/wave-audit.service';
 import { WaveBackupsModule } from './backups/wave-backups.module';
+import { WaveBillingModule } from './billing/wave-billing.module';
+import { WaveIncidentsModule } from './monitor/wave-monitor.module';
 import { WaveEnvService } from './wave-env.service';
 import { WaveMaintenanceMiddleware } from './wave-maintenance.middleware';
 import { WaveSetupService } from './wave-setup.service';
@@ -13,7 +15,7 @@ import { WaveService } from './wave.service';
 
 @Module({
     // CqrsModule — для проверки входа (JwtDefaultGuard ищет администратора через QueryBus).
-    imports: [CqrsModule, WaveBackupsModule],
+    imports: [CqrsModule, WaveBackupsModule, WaveBillingModule, WaveIncidentsModule],
     controllers: [WaveController],
     providers: [
         WaveService,

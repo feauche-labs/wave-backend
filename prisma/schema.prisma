@@ -692,3 +692,121 @@ model WaveAuditLog {
   @@index([createdAt])
   @@map("wave_audit_log")
 }
+
+/// Wave: события по нодам — сбои и предупреждения, которые замечает мониторинг (процесс планировщика).
+/// Связи с nodes нет нарочно: событие остаётся в истории и после удаления ноды (имя копируется).
+model WaveNodeIncident {
+  uuid       String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  nodeUuid   String?   @map("node_uuid") @db.Uuid
+  nodeName   String?   @map("node_name")
+  kind       String
+  severity   String
+  status     String    @default("open")
+  /// Цифры события: причина, нагрузка, онлайн до/после и т. п.
+  details    Json      @default("{}")
+  /// Шаги «Что происходило»: [{ at, step, tone, text? }]
+  timeline   Json      @default("[]")
+  /// Группа волны: «provider:<uuid>» или «country:<код>».
+  groupKey   String?   @map("group_key")
+  groupName  String?   @map("group_name")
+  waveUuid   String?   @map("wave_uuid") @db.Uuid
+  /// Куда ушло сообщение в Telegram — для ответа «Восстановление» и правки сообщения волны.
+  telegram   Json?
+  openedAt   DateTime  @default(now()) @map("opened_at")
+  updatedAt  DateTime  @default(now()) @updatedAt @map("updated_at")
+  resolvedAt DateTime? @map("resolved_at")
+  /// «auto» — прошло само; имя администратора — закрыто вручную; ещё: disabled, deleted, maintenance…
+  resolvedBy String?   @map("resolved_by")
+
+  @@index([status])
+  @@index([nodeUuid, openedAt])
+  @@index([openedAt])
+  @@index([waveUuid])
+  @@map("wave_node_incidents")
+}
+
+/// Wave: замеры нод раз в минуту — для графиков карточки ноды и «обычного» онлайна. Хранятся 30 дней.
+model WaveNodeMetric {
+  nodeUuid    String   @map("node_uuid") @db.Uuid
+  at          DateTime
+  up          Boolean
+  online      Int      @default(0)
+  load1       Float?
+  cpus        Int?
+  memUsed     BigInt?  @map("mem_used")
+  memTotal    BigInt?  @map("mem_total")
+  rxBps       BigInt?  @map("rx_bps")
+  txBps       BigInt?  @map("tx_bps")
+  maintenance Boolean  @default(false)
+
+  @@id([nodeUuid, at])
+  @@index([at])
+  @@map("wave_node_metrics")
+}
+
+/// Wave: биллинг — что и когда оплачивать (серверы, аренда, домены, сертификаты, прочее). Деньги — в копейках/центах.
+/// Провайдер — из infra_providers Ремны, ноды — копия [{ uuid, name }]; связей нет нарочно: оплата и её история
+/// остаются, если провайдера или ноду удалили.
+model WaveBillingItem {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  kind            String
+  title           String
+  providerUuid    String?   @map("provider_uuid") @db.Uuid
+  nodes           Json      @default("[]")
+  domain          String?
+  amountMinor     BigInt    @map("amount_minor")
+  currency        String
+  periodUnit      String    @map("period_unit")
+  periodCount     Int       @default(1) @map("period_count")
+  /// До какого момента оплачено — когда нужна следующая оплата.
+  paidUntil       DateTime  @map("paid_until")
+  /// Число месяца для помесячных и годовых (сохраняет 29–31 после февраля).
+  billingDay      Int?      @map("billing_day")
+  billingTimeZone String    @default("UTC") @map("billing_time_zone")
+  autoCharge      Boolean   @default(false) @map("auto_charge")
+  remindDays      Int?      @map("remind_days")
+  note            String?
+  archivedAt      DateTime? @map("archived_at")
+  /// Какое напоминание уже ушло на нынешний срок: soon | overdue (сбрасывается продлением).
+  notifiedState   String?   @map("notified_state")
+  notifiedAt      DateTime? @map("notified_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  payments WaveBillingPayment[]
+
+  @@index([archivedAt, paidUntil])
+  @@map("wave_billing_items")
+}
+
+/// Wave: продления оплаты. counted=false — только перенесли дату; рубли — по курсу ЦБ на день оплаты.
+model WaveBillingPayment {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  itemId         String   @map("item_id") @db.Uuid
+  paidAt         DateTime @map("paid_at")
+  counted        Boolean  @default(true)
+  amountMinor    BigInt   @default(0) @map("amount_minor")
+  currency       String
+  /// Рублей за единицу валюты на день оплаты; RUB — 1; 0 — курс ещё не получен (досчитает фоновая задача).
+  rate           Float    @default(0)
+  amountRubMinor BigInt   @default(0) @map("amount_rub_minor")
+  extendedFrom   DateTime @map("extended_from")
+  extendedTo     DateTime @map("extended_to")
+  actor          String?
+
+  item WaveBillingItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([itemId, paidAt])
+  @@index([paidAt])
+  @@map("wave_billing_payments")
+}
+
+/// Wave: курс ЦБ РФ по дням (рублей за 1 $ и 1 €) — один запрос к ЦБ на дату.
+model WaveBillingRate {
+  date      String   @id
+  usd       Float
+  eur       Float
+  fetchedAt DateTime @map("fetched_at")
+
+  @@map("wave_billing_rates")
+}

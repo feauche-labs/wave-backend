@@ -1,6 +1,10 @@
+import { Prisma } from '@prisma/client';
+
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
 
 import { PrismaService } from '@common/database/prisma.service';
+
+import { auditSectionOf, WAVE_AUDIT_SECTIONS } from './wave-audit.sections';
 
 export interface IWaveAuditEntry {
     action: string;
@@ -17,7 +21,6 @@ export interface IWaveAuditEntry {
 
 const KEEP_DAYS = 90;
 const CLEANUP_MS = 6 * 60 * 60_000;
-const PAGE = 50;
 
 /** Wave: журнал действий — запись (из перехватчика), чтение для страницы, удаление старше 90 дней. */
 @Injectable()
@@ -75,6 +78,43 @@ export class WaveAuditService implements OnApplicationBootstrap, OnModuleDestroy
                     )?.username ?? null
                 );
             }
+            if (path.startsWith('/api/wave/incidents/')) {
+                const incident = await this.prisma.waveNodeIncident.findUnique({
+                    where: { uuid },
+                    select: { nodeName: true, groupName: true },
+                });
+                return incident?.nodeName ?? incident?.groupName ?? null;
+            }
+            if (path.startsWith('/api/wave/billing/items/')) {
+                return (
+                    (
+                        await this.prisma.waveBillingItem.findUnique({
+                            where: { id: uuid },
+                            select: { title: true },
+                        })
+                    )?.title ?? null
+                );
+            }
+            if (path.startsWith('/api/wave/billing/payments/')) {
+                return (
+                    (
+                        await this.prisma.waveBillingPayment.findUnique({
+                            where: { id: uuid },
+                            select: { item: { select: { title: true } } },
+                        })
+                    )?.item.title ?? null
+                );
+            }
+            if (path.startsWith('/api/wave/billing/providers/')) {
+                return (
+                    (
+                        await this.prisma.infraProviders.findUnique({
+                            where: { uuid },
+                            select: { name: true },
+                        })
+                    )?.name ?? null
+                );
+            }
             if (path.startsWith('/api/nodes/')) {
                 return (
                     (
@@ -101,55 +141,85 @@ export class WaveAuditService implements OnApplicationBootstrap, OnModuleDestroy
         return null;
     }
 
-    public async list(filter: {
+    /**
+     * Страница «Логов»: записи за период по страницам (start, size), всего записей, кто и какие действия были
+     * за период (для выпадающих фильтров). Фильтры — по разделу, кто, действию, объекту, IP и результату.
+     */
+    public async table(filter: {
+        action?: string;
         actor?: string;
-        before?: string;
+        ip?: string;
         period?: string;
-        q?: string;
-    }): Promise<{ actors: string[]; items: unknown[]; nextBefore: null | string }> {
-        const days =
-            filter.period === '30d'
-                ? 30
-                : filter.period === '7d'
-                  ? 7
-                  : filter.period === '90d'
-                    ? 90
-                    : 1;
+        result?: string;
+        section?: string;
+        size?: number;
+        start?: number;
+        target?: string;
+    }): Promise<{
+        actions: string[];
+        actors: string[];
+        items: unknown[];
+        total: number;
+    }> {
+        const days = { '7d': 7, '30d': 30, '90d': 90 }[filter.period ?? ''] ?? 1;
         const since = new Date(Date.now() - days * 24 * 60 * 60_000);
-        if (filter.period === 'today' || !filter.period) since.setHours(0, 0, 0, 0);
+        if (!filter.period || filter.period === 'today') since.setHours(0, 0, 0, 0);
 
-        const q = filter.q?.trim();
-        const where = {
+        const section = WAVE_AUDIT_SECTIONS.find((item) => item.key === filter.section);
+        const knownPrefixes = WAVE_AUDIT_SECTIONS.flatMap((item) => item.prefixes);
+        const sectionWhere: Prisma.WaveAuditLogWhereInput | undefined = section
+            ? { OR: section.prefixes.map((prefix) => ({ path: { startsWith: prefix } })) }
+            : filter.section === 'other'
+              ? { AND: knownPrefixes.map((prefix) => ({ NOT: { path: { startsWith: prefix } } })) }
+              : undefined;
+
+        const where: Prisma.WaveAuditLogWhereInput = {
             createdAt: { gte: since },
-            ...(filter.before ? { id: { lt: BigInt(filter.before) } } : {}),
             ...(filter.actor ? { actorName: filter.actor } : {}),
-            ...(q
-                ? {
-                      OR: [
-                          { target: { contains: q, mode: 'insensitive' as const } },
-                          { ip: { contains: q } },
-                          { actorName: { contains: q, mode: 'insensitive' as const } },
-                          { action: { contains: q, mode: 'insensitive' as const } },
-                      ],
-                  }
+            ...(filter.action ? { action: filter.action } : {}),
+            ...(filter.target
+                ? { target: { contains: filter.target.trim(), mode: 'insensitive' } }
                 : {}),
+            ...(filter.ip ? { ip: { contains: filter.ip.trim() } } : {}),
+            ...(filter.result === 'ok' ? { status: { lt: 400 } } : {}),
+            ...(filter.result === 'error' ? { status: { gte: 400 } } : {}),
+            ...(sectionWhere ? { AND: [sectionWhere] } : {}),
         };
 
-        const [rows, actors] = await Promise.all([
-            this.prisma.waveAuditLog.findMany({ where, orderBy: { id: 'desc' }, take: PAGE + 1 }),
+        const size = Math.min(Math.max(filter.size ?? 25, 5), 200);
+        const start = Math.max(filter.start ?? 0, 0);
+        const inPeriod = { createdAt: { gte: since } };
+        const [rows, total, actors, actions] = await Promise.all([
             this.prisma.waveAuditLog.findMany({
-                where: { createdAt: { gte: since }, actorName: { not: null } },
+                where,
+                orderBy: { id: 'desc' },
+                skip: start,
+                take: size,
+            }),
+            this.prisma.waveAuditLog.count({ where }),
+            this.prisma.waveAuditLog.findMany({
+                where: { ...inPeriod, actorName: { not: null } },
                 distinct: ['actorName'],
                 select: { actorName: true },
-                take: 50,
+                take: 100,
+            }),
+            this.prisma.waveAuditLog.findMany({
+                where: inPeriod,
+                distinct: ['action'],
+                select: { action: true },
+                take: 300,
             }),
         ]);
 
-        const page = rows.slice(0, PAGE);
         return {
-            items: page.map((row) => ({ ...row, id: row.id.toString() })),
-            nextBefore: rows.length > PAGE ? page[page.length - 1].id.toString() : null,
+            items: rows.map((row) => ({
+                ...row,
+                id: row.id.toString(),
+                section: auditSectionOf(row.path),
+            })),
+            total,
             actors: actors.map((a) => a.actorName).filter((name): name is string => !!name),
+            actions: actions.map((a) => a.action),
         };
     }
 

@@ -104,15 +104,22 @@ export class WaveController {
     /** Журнал действий: период (today | 7d | 30d | 90d), кто, поиск, «показать ещё» по before. */
     @Get('audit')
     @HttpCode(HttpStatus.OK)
-    async getAudit(
-        @Query('period') period?: string,
-        @Query('actor') actor?: string,
-        @Query('q') q?: string,
-        @Query('before') before?: string,
-    ) {
-        if (before && !/^\d+$/.test(before))
-            throw new BadRequestException('before must be a number');
-        return { response: await this.waveAudit.list({ period, actor, q, before }) };
+    async getAudit(@Query() query: Record<string, string | undefined>) {
+        const int = (value: string | undefined) =>
+            value !== undefined && /^\d+$/.test(value) ? Number(value) : undefined;
+        return {
+            response: await this.waveAudit.table({
+                period: query.period,
+                section: query.section,
+                actor: query.actor,
+                action: query.action,
+                target: query.target?.slice(0, 100),
+                ip: query.ip?.slice(0, 64),
+                result: query.result,
+                start: int(query.start),
+                size: int(query.size),
+            }),
+        };
     }
 
     /** Первая настройка пройдена? — чтобы окно не всплывало на каждом устройстве. */
