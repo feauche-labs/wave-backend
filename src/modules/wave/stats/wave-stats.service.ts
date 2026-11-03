@@ -14,6 +14,7 @@ import {
     DAY_MS,
     downtimeWithin,
     estimateCapacity,
+    HOUR_MS,
     hourWindow,
     ICapacityEstimate,
     ICapacityPoint,
@@ -43,6 +44,8 @@ export interface IWaveStatsNow {
         maintenance: number;
         total: number;
     };
+    /** Ноды на обслуживании сейчас: до какого времени (null — до отмены). */
+    maintenanceNodes: { name: string; until: null | string; uuid: string }[];
     online: { now: null | number; typical: null | { high: number; low: number } };
     series: {
         memPercent: null | number;
@@ -51,7 +54,13 @@ export interface IWaveStatsNow {
         t: string;
         txBps: null | number;
     }[];
-    traffic: { rxBps: null | number; txBps: null | number };
+    /** Трафик пользователей с полуночи (пояс панели) и вчера с полуночи до этого же часа. */
+    traffic: {
+        rxBps: null | number;
+        today: null | number;
+        txBps: null | number;
+        yesterday: null | number;
+    };
 }
 
 export interface IWaveStats {
@@ -79,16 +88,32 @@ export interface IWaveStats {
     online: {
         average: null | number;
         bucketSeconds: number;
+        /** Онлайн каждой ноды по тем же корзинам, что и series (только за сутки). */
+        byNode: { uuid: string; values: (null | number)[] }[];
         minimum: null | number;
         peak: null | number;
         peakAt: null | string;
+        /** Тот же срок раньше (сутки, неделю, 30 дней назад) — по тем же корзинам, что и series. */
+        previous: (null | number)[];
         series: { t: string; v: null | number }[];
     };
     paid: { payments: number; rubMinor: number };
     timeZone: string;
     to: string;
     traffic: {
-        days: { date: string; from: string; partial: boolean; to: string; total: number }[];
+        days: {
+            date: string;
+            from: string;
+            /** Байты по нодам. */
+            nodes: Record<string, number>;
+            partial: boolean;
+            to: string;
+            total: number;
+        }[];
+        /** По часам — только за сутки. */
+        hours: { nodes: Record<string, number>; t: string; total: number }[];
+        /** Тот же срок раньше. */
+        previous: null | number;
         total: null | number;
     };
 }
@@ -136,9 +161,22 @@ export class WaveStatsService {
     private async loadNow(period: '1h' | '24h'): Promise<IWaveStatsNow> {
         const { hours, bucket } =
             period === '1h' ? { hours: 1, bucket: 60 } : { hours: 24, bucket: 300 };
-        const [nodes, failing, maintenance, latest, series, typical] = await Promise.all([
+        // Сутки — по поясу панели: «сегодня» с полуночи, «вчера» — с полуночи до этого же часа.
+        const timeZone = (await this.settings.get()).timeZone || 'UTC';
+        const started = Date.now();
+        const todayStart = localDayStart(localDate(started, timeZone), timeZone);
+        const yesterdayStart = localDayStart(
+            localDate(todayStart - 12 * HOUR_MS, timeZone),
+            timeZone,
+        );
+        const yesterdayUntil = yesterdayStart + (started - todayStart);
+        // Трафик Ремны пишется по часам: от часа, на который пришлось «то же время вчера», берём прошедшую долю.
+        const boundaryHour = Math.floor(yesterdayUntil / HOUR_MS) * HOUR_MS;
+        const boundaryShare = (yesterdayUntil - boundaryHour) / HOUR_MS;
+        const [nodes, failing, maintenance, latest, series, typical, usage] = await Promise.all([
             this.prisma.nodes.findMany({
-                select: { uuid: true, isConnected: true, isDisabled: true },
+                select: { uuid: true, name: true, isConnected: true, isDisabled: true },
+                orderBy: { viewPosition: 'asc' },
             }),
             this.prisma.waveNodeIncident.findMany({
                 where: { status: 'open', kind: 'node_down' },
@@ -202,10 +240,28 @@ export class WaveStatsService {
                        count(DISTINCT at::date)::int AS days
                 FROM minutes`,
             ),
+            this.prisma.$queryRaw<
+                {
+                    boundary: null | number;
+                    before: null | number;
+                    n: number;
+                    today: null | number;
+                }[]
+            >(Prisma.sql`
+                SELECT sum(total_bytes) FILTER (WHERE created_at >= ${new Date(todayStart)})::float AS today,
+                       sum(total_bytes) FILTER (WHERE created_at < ${new Date(boundaryHour)})::float AS before,
+                       sum(total_bytes) FILTER (
+                           WHERE created_at >= ${new Date(boundaryHour)}
+                             AND created_at < ${new Date(boundaryHour + HOUR_MS)})::float AS boundary,
+                       count(*)::int AS n
+                FROM nodes_usage_history
+                WHERE created_at >= ${new Date(yesterdayStart)}`),
         ]);
         const now = Date.now();
         const now0 = latest[0];
         const typicalRow = typical[0];
+        const usageRow = usage[0];
+        const hasUsage = !!usageRow && Number(usageRow.n) > 0;
         const round = (value: null | number, digits = 0) =>
             value === null ? null : Math.round(value * 10 ** digits) / 10 ** digits;
         return {
@@ -220,6 +276,13 @@ export class WaveStatsService {
                 ).length,
                 failing: failing.length,
             },
+            maintenanceNodes: nodes
+                .filter((node) => maintenanceActive(maintenance.get(node.uuid), now))
+                .map((node) => ({
+                    uuid: node.uuid,
+                    name: node.name,
+                    until: maintenance.get(node.uuid)?.until ?? null,
+                })),
             online: {
                 now: round(num(now0?.online)),
                 typical:
@@ -233,7 +296,17 @@ export class WaveStatsService {
                           }
                         : null,
             },
-            traffic: { rxBps: round(num(now0?.rx)), txBps: round(num(now0?.tx)) },
+            traffic: {
+                rxBps: round(num(now0?.rx)),
+                txBps: round(num(now0?.tx)),
+                today: hasUsage ? (num(usageRow.today) ?? 0) : null,
+                yesterday: hasUsage
+                    ? Math.round(
+                          (num(usageRow.before) ?? 0) +
+                              (num(usageRow.boundary) ?? 0) * boundaryShare,
+                      )
+                    : null,
+            },
             memory: { used: num(now0?.mem_used), total: num(now0?.mem_total) },
             loadPerCore: round(num(now0?.load), 2),
             series: series.map((row) => ({
@@ -255,24 +328,39 @@ export class WaveStatsService {
 
     private async loadStats(days: number, timeZone: string): Promise<IWaveStats> {
         const to = Date.now();
-        const from = to - days * DAY_MS;
+        const period = days * DAY_MS;
+        const from = to - period;
+        // Тот же срок раньше — для сравнения: трафик и пунктир на графике онлайна.
+        const previousFrom = from - period;
         const bucket = ONLINE_BUCKET_SECONDS[days] ?? 3600;
+        const bucketMs = bucket * 1000;
         const fromDate = new Date(from);
         const toDate = new Date(to);
+        const previousFromDate = new Date(previousFrom);
         const heatFrom = new Date(to - HEATMAP_DAYS * DAY_MS);
 
-        const [first, snapshots, heat, perNode, traffic, incidents, paid, nodes] =
-            await Promise.all([
-                this.prisma.$queryRaw<{ first: Date | null }[]>(
-                    Prisma.sql`SELECT min(at) AS first FROM wave_node_metrics`,
-                ),
-                // Один замер — одна минута у всех нод: сумма по ней и есть онлайн парка.
-                this.prisma.$queryRaw<{ t: Date; total: number }[]>(Prisma.sql`
+        const [
+            first,
+            snapshots,
+            heat,
+            perNode,
+            traffic,
+            incidents,
+            paid,
+            nodes,
+            previousTraffic,
+            nodeSeries,
+        ] = await Promise.all([
+            this.prisma.$queryRaw<{ first: Date | null }[]>(
+                Prisma.sql`SELECT min(at) AS first FROM wave_node_metrics`,
+            ),
+            // Один замер — одна минута у всех нод: сумма по ней и есть онлайн парка. С прошлым сроком.
+            this.prisma.$queryRaw<{ t: Date; total: number }[]>(Prisma.sql`
                     SELECT at AS t, sum(online)::float AS total FROM wave_node_metrics
-                    WHERE at >= ${fromDate} AND at < ${toDate}
+                    WHERE at >= ${previousFromDate} AND at < ${toDate}
                     GROUP BY at ORDER BY at`),
-                this.prisma.$queryRaw<{ days: number; dow: number; hour: number; v: number }[]>(
-                    Prisma.sql`
+            this.prisma.$queryRaw<{ days: number; dow: number; hour: number; v: number }[]>(
+                Prisma.sql`
                     WITH snaps AS (
                         SELECT (at AT TIME ZONE 'UTC') AT TIME ZONE ${timeZone} AS local,
                                sum(online)::float AS total
@@ -281,53 +369,80 @@ export class WaveStatsService {
                            avg(total)::float AS v,
                            (SELECT count(DISTINCT local::date) FROM snaps)::int AS days
                     FROM snaps GROUP BY 1, 2`,
-                ),
-                this.prisma.$queryRaw<{ peak: null | number; up: null | number; uuid: string }[]>(
-                    Prisma.sql`
+            ),
+            this.prisma.$queryRaw<{ peak: null | number; up: null | number; uuid: string }[]>(
+                Prisma.sql`
                     SELECT node_uuid::text AS uuid, max(online)::float AS peak,
                            avg(CASE WHEN up THEN 1 ELSE 0 END) FILTER (WHERE NOT maintenance)::float AS up
                     FROM wave_node_metrics WHERE at >= ${fromDate} AND at < ${toDate}
                     GROUP BY node_uuid`,
-                ),
-                // Трафик пользователей — почасовые итоги Ремны, по суткам пояса панели.
-                this.prisma.$queryRaw<{ bytes: number; day: string; uuid: string }[]>(Prisma.sql`
-                    SELECT to_char((created_at AT TIME ZONE 'UTC') AT TIME ZONE ${timeZone}, 'YYYY-MM-DD') AS day,
-                           node_uuid::text AS uuid, sum(total_bytes)::float AS bytes
+            ),
+            // Трафик пользователей — почасовые итоги Ремны по нодам; по суткам пояса панели раскладываем ниже.
+            this.prisma.$queryRaw<{ bytes: number; hour: Date; uuid: string }[]>(Prisma.sql`
+                    SELECT date_trunc('hour', created_at) AS hour, node_uuid::text AS uuid,
+                           sum(total_bytes)::float AS bytes
                     FROM nodes_usage_history
                     WHERE created_at >= date_trunc('hour', ${fromDate}::timestamp) AND created_at < ${toDate}
                     GROUP BY 1, 2`),
-                this.prisma.waveNodeIncident.findMany({
-                    where: {
-                        kind: 'node_down',
-                        openedAt: { lt: toDate },
-                        OR: [{ resolvedAt: null }, { resolvedAt: { gt: fromDate } }],
-                    },
-                    select: { nodeUuid: true, openedAt: true, resolvedAt: true },
-                }),
-                this.prisma.$queryRaw<{ n: number; rub: number }[]>(Prisma.sql`
+            this.prisma.waveNodeIncident.findMany({
+                where: {
+                    kind: 'node_down',
+                    openedAt: { lt: toDate },
+                    OR: [{ resolvedAt: null }, { resolvedAt: { gt: fromDate } }],
+                },
+                select: { nodeUuid: true, openedAt: true, resolvedAt: true },
+            }),
+            this.prisma.$queryRaw<{ n: number; rub: number }[]>(Prisma.sql`
                     SELECT coalesce(sum(amount_rub_minor), 0)::float AS rub, count(*)::int AS n
                     FROM wave_billing_payments
                     WHERE counted AND paid_at >= ${fromDate} AND paid_at < ${toDate}`),
-                this.prisma.nodes.findMany({
-                    select: { uuid: true, name: true, countryCode: true, isDisabled: true },
-                    orderBy: { viewPosition: 'asc' },
-                }),
-            ]);
+            this.prisma.nodes.findMany({
+                select: { uuid: true, name: true, countryCode: true, isDisabled: true },
+                orderBy: { viewPosition: 'asc' },
+            }),
+            this.prisma.$queryRaw<{ bytes: null | number; n: number }[]>(Prisma.sql`
+                    SELECT sum(total_bytes)::float AS bytes, count(*)::int AS n
+                    FROM nodes_usage_history
+                    WHERE created_at >= date_trunc('hour', ${previousFromDate}::timestamp)
+                      AND created_at < date_trunc('hour', ${fromDate}::timestamp)`),
+            // Онлайн каждой ноды по корзинам — только за сутки («Кто сколько людей тянет»).
+            days === 1
+                ? this.prisma.$queryRaw<{ t: Date; uuid: string; v: null | number }[]>(Prisma.sql`
+                          SELECT node_uuid::text AS uuid,
+                                 to_timestamp(floor(extract(epoch FROM at) / ${bucket}::int) * ${bucket}::int) AS t,
+                                 avg(online)::float AS v
+                          FROM wave_node_metrics WHERE at >= ${fromDate} AND at < ${toDate}
+                          GROUP BY 1, 2`)
+                : Promise.resolve([] as { t: Date; uuid: string; v: null | number }[]),
+        ]);
 
         // Онлайн за период: пик, минимум и среднее — по минутам; график — средний онлайн в корзине.
+        // Замеры прошлого срока сдвигаем на срок вперёд — они ложатся в те же корзины, что и нынешние.
         let peak: null | { t: number; v: number } = null;
         let minimum: null | number = null;
+        let currentSum = 0;
+        let currentCount = 0;
         const buckets = new Map<number, { n: number; sum: number }>();
+        const previousBuckets = new Map<number, { n: number; sum: number }>();
+        const put = (map: Map<number, { n: number; sum: number }>, t: number, v: number) => {
+            const key = Math.floor(t / bucketMs) * bucketMs;
+            const cell = map.get(key) ?? { n: 0, sum: 0 };
+            cell.sum += v;
+            cell.n += 1;
+            map.set(key, cell);
+        };
         for (const row of snapshots) {
             const t = row.t.getTime();
             const v = Number(row.total);
+            if (t < from) {
+                put(previousBuckets, t + period, v);
+                continue;
+            }
             if (!peak || v > peak.v) peak = { t, v };
             minimum = minimum === null ? v : Math.min(minimum, v);
-            const key = Math.floor(t / (bucket * 1000)) * bucket * 1000;
-            const cell = buckets.get(key) ?? { n: 0, sum: 0 };
-            cell.sum += v;
-            cell.n += 1;
-            buckets.set(key, cell);
+            currentSum += v;
+            currentCount += 1;
+            put(buckets, t, v);
         }
         const times: number[] = [];
         for (
@@ -336,14 +451,29 @@ export class WaveStatsService {
             t += bucket * 1000
         )
             times.push(t);
-        const values = bridgeSingleGaps(
-            times.map((t) => {
-                const cell = buckets.get(t);
-                return cell ? cell.sum / cell.n : null;
-            }),
-        );
+        const averaged = (map: Map<number, { n: number; sum: number }>) =>
+            bridgeSingleGaps(
+                times.map((t) => {
+                    const cell = map.get(t);
+                    return cell ? cell.sum / cell.n : null;
+                }),
+            );
+        const values = averaged(buckets);
+        const previousValues = averaged(previousBuckets);
         // График — с первой корзины, где есть данные: пустое начало — «ещё не собирали», а не провал.
         const startAt = values.findIndex((value) => value !== null);
+        const shown = startAt < 0 ? [] : times.slice(startAt);
+        const rounded = (value: null | number | undefined) =>
+            value === null || value === undefined ? null : Math.round(value);
+
+        const perNodeBuckets = new Map<string, Map<number, number>>();
+        for (const row of nodeSeries) {
+            const v = num(row.v);
+            if (v === null) continue;
+            const line = perNodeBuckets.get(row.uuid) ?? new Map<number, number>();
+            line.set(row.t.getTime(), v);
+            perNodeBuckets.set(row.uuid, line);
+        }
 
         // Онлайн по часам суток.
         const cells: (null | number)[][] = Array.from({ length: 7 }, () =>
@@ -370,14 +500,38 @@ export class WaveStatsService {
         }));
         const openedInRange = incidentRows.filter((row) => row.openedAt >= from);
 
-        // Трафик по суткам пояса панели; первые и последние сутки периода — неполные.
+        // Трафик по суткам пояса панели (первые и последние сутки периода — неполные) и по часам — за сутки.
         const byDay = new Map<string, number>();
+        const byDayNode = new Map<string, Map<string, number>>();
+        const byHourNode = new Map<number, Map<string, number>>();
         const perNodeTraffic = new Map<string, number>();
+        const add = (map: Map<string, number>, key: string, bytes: number) =>
+            map.set(key, (map.get(key) ?? 0) + bytes);
         for (const row of traffic) {
             const bytes = Number(row.bytes) || 0;
-            byDay.set(row.day, (byDay.get(row.day) ?? 0) + bytes);
-            perNodeTraffic.set(row.uuid, (perNodeTraffic.get(row.uuid) ?? 0) + bytes);
+            const hour = row.hour.getTime();
+            const day = localDate(hour, timeZone);
+            add(byDay, day, bytes);
+            add(perNodeTraffic, row.uuid, bytes);
+            const dayNodes = byDayNode.get(day) ?? new Map<string, number>();
+            add(dayNodes, row.uuid, bytes);
+            byDayNode.set(day, dayNodes);
+            if (days === 1) {
+                const hourNodes = byHourNode.get(hour) ?? new Map<string, number>();
+                add(hourNodes, row.uuid, bytes);
+                byHourNode.set(hour, hourNodes);
+            }
         }
+        const hours: IWaveStats['traffic']['hours'] = [];
+        if (days === 1)
+            for (let t = Math.floor(from / HOUR_MS) * HOUR_MS; t < to; t += HOUR_MS) {
+                const hourNodes = byHourNode.get(t) ?? new Map<string, number>();
+                hours.push({
+                    t: new Date(t).toISOString(),
+                    total: [...hourNodes.values()].reduce((sum, bytes) => sum + bytes, 0),
+                    nodes: Object.fromEntries(hourNodes),
+                });
+            }
         const trafficDays = datesBetween(
             localDate(from, timeZone),
             localDate(to - 1, timeZone),
@@ -388,6 +542,7 @@ export class WaveStatsService {
             return {
                 date,
                 total: byDay.get(date) ?? 0,
+                nodes: Object.fromEntries(byDayNode.get(date) ?? []),
                 from: new Date(Math.max(start, from)).toISOString(),
                 to: new Date(Math.min(end, to)).toISOString(),
                 partial: start < from || end > to,
@@ -404,28 +559,32 @@ export class WaveStatsService {
             to: toDate.toISOString(),
             timeZone,
             collectedSince: first[0]?.first ? first[0].first.toISOString() : null,
-            traffic: { total: trafficTotal, days: trafficDays },
+            traffic: {
+                total: trafficTotal,
+                days: trafficDays,
+                hours,
+                previous:
+                    previousTraffic[0] && Number(previousTraffic[0].n) > 0
+                        ? (num(previousTraffic[0].bytes) ?? 0)
+                        : null,
+            },
             online: {
                 peak: peak ? Math.round(peak.v) : null,
                 peakAt: peak ? new Date(peak.t).toISOString() : null,
-                average: snapshots.length
-                    ? Math.round(
-                          snapshots.reduce((sum, row) => sum + Number(row.total), 0) /
-                              snapshots.length,
-                      )
-                    : null,
+                average: currentCount ? Math.round(currentSum / currentCount) : null,
                 minimum: minimum === null ? null : Math.round(minimum),
                 bucketSeconds: bucket,
-                series:
-                    startAt < 0
-                        ? []
-                        : times.slice(startAt).map((t, index) => ({
-                              t: new Date(t).toISOString(),
-                              v:
-                                  values[startAt + index] === null
-                                      ? null
-                                      : Math.round(values[startAt + index] as number),
-                          })),
+                series: shown.map((t, index) => ({
+                    t: new Date(t).toISOString(),
+                    v: rounded(values[startAt + index]),
+                })),
+                previous: previousValues.some((value) => value !== null)
+                    ? shown.map((_, index) => rounded(previousValues[startAt + index]))
+                    : [],
+                byNode: [...perNodeBuckets.entries()].map(([uuid, line]) => ({
+                    uuid,
+                    values: shown.map((t) => rounded(line.get(t))),
+                })),
             },
             heatmap: {
                 cells,
