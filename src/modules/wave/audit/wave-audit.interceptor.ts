@@ -69,6 +69,42 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
         action: 'Changed monitoring settings',
     },
     { method: 'PUT', path: /^\/api\/wave\/nodes\/folders$/, action: 'Changed node folders' },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/nodes\/[^/]+\/monitoring$/,
+        action: 'Changed node thresholds',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/nodes\/[^/]+\/maintenance$/,
+        action: 'Put a node under maintenance',
+    },
+    {
+        method: 'DELETE',
+        path: /^\/api\/wave\/nodes\/[^/]+\/maintenance$/,
+        action: 'Ended node maintenance',
+    },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/nodes\/[^/]+\/whitelist$/,
+        action: 'Changed the whitelist mark of a node',
+    },
+    { method: 'POST', path: /^\/api\/wave\/nodes\/[^/]+\/reserve$/, action: 'Added a reserve IP' },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/nodes\/[^/]+\/reserve\/remove$/,
+        action: 'Removed a reserve IP',
+    },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/nodes\/[^/]+\/reserve\/order$/,
+        action: 'Changed the order of reserve IPs',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/nodes\/[^/]+\/reserve\/switch$/,
+        action: 'Switched a node to a reserve IP',
+    },
     { method: 'POST', path: /^\/api\/wave\/billing\/items$/, action: 'Added a payment' },
     { method: 'PUT', path: /^\/api\/wave\/billing\/items\/[^/]+$/, action: 'Changed a payment' },
     {
@@ -119,6 +155,8 @@ const SKIP = [
     /^\/api\/auth\/(status|refresh)/,
     // Превью иконки провайдера ничего не меняет.
     /^\/api\/wave\/billing\/providers\/icon-preview$/,
+    // Проверка резервного адреса ничего не меняет.
+    /^\/api\/wave\/nodes\/[^/]+\/reserve\/check(-primary)?$/,
 ];
 
 /**

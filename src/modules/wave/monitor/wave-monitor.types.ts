@@ -59,6 +59,17 @@ export interface IWaveNodeOverrides {
     memPercent?: number;
 }
 
+/** Нода на обслуживании: с какого времени, до какого (null — до отмены) и кто поставил. */
+export interface IWaveNodeMaintenance {
+    by: null | string;
+    since: string;
+    until: null | string;
+}
+
+/** Обслуживание идёт сейчас: срок не прошёл или «до отмены». */
+export const maintenanceActive = (entry: IWaveNodeMaintenance | undefined, now: number) =>
+    !!entry && (entry.until === null || Date.parse(entry.until) > now);
+
 export type TWaveTimelineTone = 'bad' | 'good' | 'info' | 'warn' | 'wave';
 
 /**

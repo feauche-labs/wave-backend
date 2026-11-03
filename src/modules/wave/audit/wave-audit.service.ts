@@ -115,7 +115,7 @@ export class WaveAuditService implements OnApplicationBootstrap, OnModuleDestroy
                     )?.name ?? null
                 );
             }
-            if (path.startsWith('/api/nodes/')) {
+            if (path.startsWith('/api/nodes/') || path.startsWith('/api/wave/nodes/')) {
                 return (
                     (
                         await this.prisma.nodes.findUnique({

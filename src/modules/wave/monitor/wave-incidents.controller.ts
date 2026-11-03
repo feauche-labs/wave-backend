@@ -176,6 +176,52 @@ export class WaveIncidentsController {
         return { response: await this.folders.save(body) };
     }
 
+    /** Окно ноды: свои пороги и обслуживание. */
+    @Get('nodes/:uuid/monitoring')
+    @HttpCode(HttpStatus.OK)
+    async nodeMonitoring(@Param('uuid', ParseUUIDPipe) uuid: string) {
+        await this.requireNode(uuid);
+        return { response: await this.settings.nodeMonitoring(uuid) };
+    }
+
+    @Put('nodes/:uuid/monitoring')
+    @HttpCode(HttpStatus.OK)
+    async saveNodeMonitoring(@Param('uuid', ParseUUIDPipe) uuid: string, @Body() body: unknown) {
+        await this.requireNode(uuid);
+        return { response: await this.settings.saveOverrides(uuid, body) };
+    }
+
+    /** На обслуживании события по ноде не открываются, открытые закрываются; minutes: null — до отмены. */
+    @Post('nodes/:uuid/maintenance')
+    @HttpCode(HttpStatus.OK)
+    async startMaintenance(
+        @Param('uuid', ParseUUIDPipe) uuid: string,
+        @Body() body: unknown,
+        @GetJWTPayload() admin: IJWTAuthPayload,
+    ) {
+        await this.requireNode(uuid);
+        const minutes = (body as { minutes?: unknown } | null)?.minutes ?? null;
+        if (
+            minutes !== null &&
+            (typeof minutes !== 'number' ||
+                !Number.isInteger(minutes) ||
+                minutes < 5 ||
+                minutes > 7 * 24 * 60)
+        ) {
+            throw new BadRequestException('minutes: 5–10080 or null');
+        }
+        return {
+            response: await this.settings.startMaintenance(uuid, minutes, admin.username ?? null),
+        };
+    }
+
+    @Delete('nodes/:uuid/maintenance')
+    @HttpCode(HttpStatus.OK)
+    async endMaintenance(@Param('uuid', ParseUUIDPipe) uuid: string) {
+        await this.requireNode(uuid);
+        return { response: await this.settings.endMaintenance(uuid) };
+    }
+
     @Get('nodes/:uuid/metrics')
     @HttpCode(HttpStatus.OK)
     async nodeMetrics(
@@ -186,6 +232,14 @@ export class WaveIncidentsController {
             ? (period as (typeof PERIODS)[number])
             : '24h';
         return { response: { period: value, points: await this.metrics.series(uuid, value) } };
+    }
+
+    private async requireNode(uuid: string): Promise<void> {
+        const node = await this.prisma.nodes.findUnique({
+            where: { uuid },
+            select: { uuid: true },
+        });
+        if (!node) throw new NotFoundException('Node not found');
     }
 
     /** Нода сейчас — для страницы события: на связи ли, онлайн, нагрузка, память, сколько работает. */

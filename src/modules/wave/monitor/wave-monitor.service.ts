@@ -14,6 +14,7 @@ import { IWaveMonitorSettings } from './wave-monitor.settings';
 import {
     IWaveMonitorNode,
     IWaveTimelineStep,
+    maintenanceActive,
     TWaveMonitorAction,
     WAVE_INCIDENT_SEVERITY,
     WAVE_RESOURCE_KINDS,
@@ -140,6 +141,8 @@ export class WaveMonitorService implements OnApplicationBootstrap, OnModuleDestr
             orderBy: { viewPosition: 'asc' },
         });
         if (!rows.length) return [];
+        const maintenance = await this.settings.maintenance();
+        const now = Date.now();
 
         const keys = rows.flatMap((node) => [
             CACHE_KEYS.NODE_SYSTEM_INFO(node.uuid),
@@ -166,7 +169,7 @@ export class WaveMonitorService implements OnApplicationBootstrap, OnModuleDestr
                 isDisabled: node.isDisabled,
                 // Ремна хранит причину строкой JSON — «"timeout…"»; кавычки снимаем.
                 lastStatusMessage: node.lastStatusMessage?.replace(/^"(.*)"$/s, '$1') ?? null,
-                maintenance: false,
+                maintenance: maintenanceActive(maintenance.get(node.uuid), now),
                 load1: stats?.loadAvg?.[0] ?? null,
                 cpus: info?.cpus ?? null,
                 memUsed: stats?.memoryUsed ?? null,

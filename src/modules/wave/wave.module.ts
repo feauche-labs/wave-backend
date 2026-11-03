@@ -7,6 +7,8 @@ import { WaveAuditService } from './audit/wave-audit.service';
 import { WaveBackupsModule } from './backups/wave-backups.module';
 import { WaveBillingModule } from './billing/wave-billing.module';
 import { WaveIncidentsModule } from './monitor/wave-monitor.module';
+import { WaveNodesModule } from './nodes/wave-nodes.module';
+import { WaveStatsModule } from './stats/wave-stats.module';
 import { WaveEnvService } from './wave-env.service';
 import { WaveMaintenanceMiddleware } from './wave-maintenance.middleware';
 import { WaveSetupService } from './wave-setup.service';
@@ -15,7 +17,14 @@ import { WaveService } from './wave.service';
 
 @Module({
     // CqrsModule — для проверки входа (JwtDefaultGuard ищет администратора через QueryBus).
-    imports: [CqrsModule, WaveBackupsModule, WaveBillingModule, WaveIncidentsModule],
+    imports: [
+        CqrsModule,
+        WaveBackupsModule,
+        WaveBillingModule,
+        WaveIncidentsModule,
+        WaveNodesModule,
+        WaveStatsModule,
+    ],
     controllers: [WaveController],
     providers: [
         WaveService,
