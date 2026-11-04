@@ -16,6 +16,8 @@ import { TNodeIps } from '@libs/contracts/models/node-ips.schema';
 import { HostsService } from '@modules/hosts/hosts.service';
 import { NodesService } from '@modules/nodes/nodes.service';
 
+import { IWaveDnsRecord } from '../integrations/wave-dns.logic';
+import { errorText, WaveDnsService } from '../integrations/wave-dns.service';
 import { publicIp, TWaveTcpVerdict } from './wave-check-host';
 import { IWaveNodeCheck, WaveNodeChecksService } from './wave-node-checks.service';
 import { afterSwitch, hasResult, normalizeIp, summaryOf, switchable } from './wave-reserve.logic';
@@ -97,13 +99,15 @@ export interface IWaveReserveView {
 export interface IWaveSwitchStep {
     detail: string;
     error: null | string;
-    kind: 'host' | 'node';
+    kind: 'dns' | 'host' | 'node';
     ok: boolean | null;
     title: string;
 }
 
 export interface IWaveSwitchPlan {
     blocked: null | string;
+    /** DNS: подключён ли сервис записей и почему записи могли не прочитаться. */
+    dns: { connected: boolean; note: null | string };
     from: string;
     steps: IWaveSwitchStep[];
     to: string;
@@ -125,6 +129,8 @@ export interface IWaveFailover {
 
 export interface IWaveSwitchTrace {
     by: 'auto' | 'manual';
+    dnsChanged: number;
+    dnsFailed: number;
     from: string;
     hostsChanged: number;
     hostsFailed: number;
@@ -145,6 +151,7 @@ export class WaveNodeReserveService {
         private readonly prisma: PrismaService,
         private readonly moduleRef: ModuleRef,
         private readonly checks: WaveNodeChecksService,
+        private readonly dns: WaveDnsService,
     ) {}
 
     public onSwitched(listener: (trace: IWaveSwitchTrace) => Promise<void> | void): void {
@@ -291,6 +298,14 @@ export class WaveNodeReserveService {
 
     /** Что поменяется при переключении — без изменений. */
     public async plan(uuid: string, rawTo: string): Promise<IWaveSwitchPlan> {
+        return (await this.planWithRecords(uuid, rawTo)).plan;
+    }
+
+    /** План и DNS-записи со старым IP, которые поменяются вместе с нодой. */
+    private async planWithRecords(
+        uuid: string,
+        rawTo: string,
+    ): Promise<{ plan: IWaveSwitchPlan; records: IWaveDnsRecord[] }> {
         const to = normalizeIp(rawTo);
         const node = await this.node(uuid);
         const from = node.address;
@@ -300,11 +315,18 @@ export class WaveNodeReserveService {
                 : !this.reserveIps(node.ips).includes(to)
                   ? 'not_reserve'
                   : null;
-        const hosts = await this.hostsOn(from);
-        return {
+        const [hosts, dns, connected] = await Promise.all([
+            this.hostsOn(from),
+            blocked
+                ? Promise.resolve({ records: [] as IWaveDnsRecord[], note: null })
+                : this.dns.recordsOn(from),
+            this.dns.anyConnected(),
+        ]);
+        const plan: IWaveSwitchPlan = {
             from,
             to,
             blocked,
+            dns: { connected, note: dns.note },
             steps: [
                 {
                     kind: 'node',
@@ -320,8 +342,16 @@ export class WaveNodeReserveService {
                     ok: null,
                     error: null,
                 })),
+                ...dns.records.map((record) => ({
+                    kind: 'dns' as const,
+                    title: record.name,
+                    detail: `${record.type} ${from} → ${to}`,
+                    ok: null,
+                    error: null,
+                })),
             ],
         };
+        return { plan, records: dns.records };
     }
 
     /**
@@ -337,7 +367,7 @@ export class WaveNodeReserveService {
         if (this.switching.has(uuid)) throw new ConflictException('switch_in_progress');
         this.switching.add(uuid);
         try {
-            const plan = await this.plan(uuid, rawTo);
+            const { plan, records } = await this.planWithRecords(uuid, rawTo);
             if (plan.blocked) throw new BadRequestException(plan.blocked);
             const node = await this.node(uuid);
             const { from, to } = plan;
@@ -353,7 +383,9 @@ export class WaveNodeReserveService {
                 }
             }
 
-            const [nodeStep, ...hostSteps] = plan.steps;
+            const [nodeStep, ...rest] = plan.steps;
+            const hostSteps = rest.filter((step) => step.kind === 'host');
+            const dnsSteps = rest.filter((step) => step.kind === 'dns');
             const nodes = this.moduleRef.get(NodesService, { strict: false });
             const ips: TNodeIps = [
                 ...node.ips.filter(
@@ -367,7 +399,7 @@ export class WaveNodeReserveService {
             nodeStep.error = updated.isOk ? null : (updated.message ?? 'update_failed');
 
             if (!updated.isOk) {
-                for (const step of hostSteps) {
+                for (const step of rest) {
                     step.ok = false;
                     step.error = 'skipped';
                 }
@@ -393,6 +425,44 @@ export class WaveNodeReserveService {
                 }
             }
 
+            // DNS-записи со старым IP: адрес берётся у ноды — Ремна уже должна показывать новый.
+            const seen = await this.prisma.nodes.findUnique({
+                where: { uuid },
+                select: { address: true },
+            });
+            for (const [index, record] of records.entries()) {
+                const step = dnsSteps[index];
+                if (!step) continue;
+                if (normalizeIp(seen?.address ?? '') !== to) {
+                    step.ok = false;
+                    step.error = 'node_not_updated';
+                    continue;
+                }
+                try {
+                    await this.dns.apply(
+                        { recordId: record.id, nodeUuid: uuid, expected: record.content },
+                        'switch',
+                        actor.user,
+                    );
+                    step.ok = true;
+                } catch (error) {
+                    // Автозамена могла успеть раньше: запись уже на новом адресе — это не ошибка.
+                    const already = await this.dns
+                        .overview(true)
+                        .then((data) =>
+                            data.records.some(
+                                (item) =>
+                                    item.name === record.name &&
+                                    item.type === record.type &&
+                                    normalizeIp(item.content) === to,
+                            ),
+                        )
+                        .catch(() => false);
+                    step.ok = already;
+                    step.error = already ? null : errorText(error);
+                }
+            }
+
             const at = new Date().toISOString();
             await this.update(uuid, (stored) => {
                 delete stored.wasPrimary[to];
@@ -408,6 +478,8 @@ export class WaveNodeReserveService {
                 user: actor.user,
                 hostsChanged: hostSteps.filter((step) => step.ok).length,
                 hostsFailed: hostSteps.filter((step) => step.ok === false).length,
+                dnsChanged: dnsSteps.filter((step) => step.ok).length,
+                dnsFailed: dnsSteps.filter((step) => step.ok === false).length,
             };
             for (const listener of this.listeners) {
                 try {

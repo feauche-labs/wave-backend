@@ -19,6 +19,7 @@ import { PrometheusReporterModule } from '@integration-modules/prometheus-report
 import { RemnawaveModules } from '@modules/remnawave-backend.modules';
 import { WaveBackupsSchedulerModule } from '@modules/wave/backups/wave-backups.module';
 import { WaveBillingSchedulerModule } from '@modules/wave/billing/wave-billing.module';
+import { WaveIntegrationsSchedulerModule } from '@modules/wave/integrations/wave-integrations.module';
 import { WaveMonitorModule } from '@modules/wave/monitor/wave-monitor.module';
 import { WaveCoreModule } from '@modules/wave/wave-core.module';
 
@@ -33,6 +34,7 @@ import { SchedulerModule } from '@scheduler/scheduler.module';
         WaveBackupsSchedulerModule,
         WaveMonitorModule,
         WaveBillingSchedulerModule,
+        WaveIntegrationsSchedulerModule,
         ClsModule.forRoot({
             plugins: [
                 new ClsPluginTransactional({

@@ -767,6 +767,31 @@ model WaveNodeCheck {
   @@map("wave_node_checks")
 }
 
+/// Wave: замены адресов в DNS-записях (Cloudflare, REG.RU) — вручную, автозаменой и при переключении на резервный IP.
+/// Хранятся 90 дней.
+model WaveDnsChange {
+  uuid        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  provider    String
+  domain      String
+  recordType  String   @map("record_type")
+  fromAddress String   @map("from_address")
+  toAddress   String   @map("to_address")
+  /// manual — вручную; auto — автозамена; switch — переключение на резервный IP.
+  source      String
+  /// Поставлен свой адрес, а не адрес ноды.
+  custom      Boolean  @default(false)
+  /// success; partial — у REG.RU новая запись добавлена, а старая не удалена; error.
+  status      String
+  nodeName    String?  @map("node_name")
+  error       String?
+  /// Кто заменил вручную.
+  actor       String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("wave_dns_changes")
+}
+
 /// Wave: биллинг — что и когда оплачивать (серверы, аренда, домены, сертификаты, прочее). Деньги — в копейках/центах.
 /// Провайдер — из infra_providers Ремны, ноды — копия [{ uuid, name }]; связей нет нарочно: оплата и её история
 /// остаются, если провайдера или ноду удалили.

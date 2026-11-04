@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { CqrsModule } from '@nestjs/cqrs';
 
+import { WAVE_DNS_PROVIDERS } from '../integrations/wave-integrations.module';
 import { WaveIncidentNotifierService } from '../monitor/wave-incident-notifier.service';
 import { WaveIncidentsService } from '../monitor/wave-incidents.service';
 import { WaveMonitorSettingsService } from '../monitor/wave-monitor-settings.service';
@@ -28,6 +29,7 @@ import { WaveNodesController } from './wave-nodes.controller';
         WaveMonitorTelegramService,
         WaveIncidentNotifierService,
         WaveReserveTraceService,
+        ...WAVE_DNS_PROVIDERS,
     ],
 })
 export class WaveNodesModule {}

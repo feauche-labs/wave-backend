@@ -42,6 +42,7 @@ export class WaveReserveTraceService implements OnModuleInit {
                     by: trace.by,
                     user: trace.user,
                     hosts: trace.hostsChanged,
+                    dns: trace.dnsChanged,
                 },
             });
         }

@@ -19,6 +19,8 @@ export const WAVE_ENV_KEYS = {
     TELEGRAM_NOTIFY_CRM: {},
     TELEGRAM_NOTIFY_SERVICE: {},
     TELEGRAM_NOTIFY_TBLOCKER: {},
+    // Свой раздел Wave: интеграции (замены DNS-записей и т. п.) — чат, как у разделов Ремны.
+    TELEGRAM_NOTIFY_INTEGRATIONS: {},
     // Свои ключи Wave: основной чат (чтобы помнить его, даже когда все разделы выключены)
     // и выключенные события — JSON { "user.created": false, … } поверх notifications-config.yml.
     WAVE_TELEGRAM_DEFAULT_CHAT: {},

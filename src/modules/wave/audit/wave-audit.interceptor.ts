@@ -139,6 +139,26 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
     },
     {
         method: 'POST',
+        path: /^\/api\/wave\/integrations\/[^/]+\/connect$/,
+        action: 'Connected an integration',
+    },
+    {
+        method: 'DELETE',
+        path: /^\/api\/wave\/integrations\/[^/]+$/,
+        action: 'Disconnected an integration',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/integrations\/dns\/apply$/,
+        action: 'Changed a DNS record',
+    },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/integrations\/dns\/auto$/,
+        action: 'Changed automatic replacement of a DNS record',
+    },
+    {
+        method: 'POST',
         path: /^\/api\/wave\/billing\/import$/,
         action: 'Imported payments from node billing',
     },
@@ -163,6 +183,9 @@ const SKIP = [
     // Проверка доступности адреса (рабочего или резервного) ничего не меняет.
     /^\/api\/wave\/nodes\/[^/]+\/reserve\/check(-primary)?$/,
     /^\/api\/wave\/nodes\/[^/]+\/checks$/,
+    // Перечитать записи и баланс сервиса — ничего не меняет.
+    /^\/api\/wave\/integrations\/dns\/refresh$/,
+    /^\/api\/wave\/integrations\/[^/]+\/refresh$/,
 ];
 
 /**
