@@ -10,6 +10,7 @@ import {
     TWaveIncidentKind,
     TWaveIncidentSeverity,
     TWaveIncidentStatus,
+    WAVE_GROUP_KINDS,
 } from './wave-monitor.types';
 
 /** Куда ушло сообщение о событии: для ответа «Восстановление», правки волны и напоминаний. */
@@ -82,6 +83,7 @@ export class WaveIncidentsService {
             kind: row.kind as TWaveIncidentKind,
             nodeUuid: row.nodeUuid,
             openedAt: row.openedAt,
+            severity: row.severity as TWaveIncidentSeverity,
             status: 'open',
             details: (row.details ?? {}) as Record<string, unknown>,
             waveUuid: row.waveUuid,
@@ -127,6 +129,18 @@ export class WaveIncidentsService {
                 updated_at = NOW()
             WHERE uuid = ${uuid}::uuid AND status = 'open'`;
         return updated ? this.get(uuid) : null;
+    }
+
+    /** Событие доступности сменило вид («похоже на блокировку» ↔ «порт не отвечает») или стало серьёзнее. */
+    public async setKind(
+        uuid: string,
+        kind: TWaveIncidentKind,
+        severity: TWaveIncidentSeverity,
+    ): Promise<void> {
+        await this.prisma.waveNodeIncident.updateMany({
+            where: { uuid, status: 'open' },
+            data: { kind, severity },
+        });
     }
 
     public async appendStep(uuid: string, step: IWaveTimelineStep): Promise<void> {
@@ -178,11 +192,11 @@ export class WaveIncidentsService {
         return row ? toIncident(row) : null;
     }
 
-    /** Открытые «нода не на связи» этой группы, ещё не в волне, открытые не раньше since. */
+    /** Открытые сбои этой группы (не на связи, блокировка, порт не отвечает), ещё не в волне, не раньше since. */
     public async recentDownInGroup(groupKey: string, since: Date): Promise<IWaveIncident[]> {
         const rows = await this.prisma.waveNodeIncident.findMany({
             where: {
-                kind: 'node_down',
+                kind: { in: [...WAVE_GROUP_KINDS] },
                 groupKey,
                 status: 'open',
                 waveUuid: null,

@@ -54,8 +54,7 @@ interface IPaymentHint {
 }
 
 /**
- * Подсказка про оплату к событию «Нода не на связи» (окно оплаты, как в nodeservice). Проверок блокировок ещё нет,
- * поэтому это «проверьте оплату», а не вывод.
+ * Подсказка про оплату к событию «Нода не на связи» (окно оплаты, как в nodeservice): «проверьте оплату», а не вывод.
  */
 export function paymentHintLine(payment: unknown, timeZone: string): null | string {
     const p = payment as IPaymentHint | null | undefined;
@@ -108,6 +107,8 @@ export function countryName(code: null | string | undefined): string {
 
 const TITLES: Record<TWaveIncidentKind, [string, string]> = {
     node_down: ['Node is not responding', 'Нода не на связи'],
+    node_blocked: ['Looks like a block', 'Похоже на блокировку'],
+    server_down: ['Port is not responding', 'Порт не отвечает'],
     cpu_high: ['High load', 'Высокая нагрузка'],
     mem_high: ['Memory is full', 'Память заполнена'],
     channel_high: ['Channel overloaded', 'Канал перегружен'],
@@ -116,6 +117,118 @@ const TITLES: Record<TWaveIncidentKind, [string, string]> = {
 };
 
 export const incidentTitle = (kind: TWaveIncidentKind): string => tl(...TITLES[kind]);
+
+/** Коротко о проверке снаружи (Check-Host) — то, что событие хранит в details.check / details.outside. */
+export interface IWaveCheckBrief {
+    at: string;
+    confirmed: boolean;
+    ports: {
+        error: null | string;
+        foreignOk: number;
+        foreignTotal: number;
+        link: null | string;
+        port: number;
+        ruOk: number;
+        ruTotal: number;
+        verdict: string;
+    }[];
+    verdict: string;
+}
+
+const VERDICTS: Record<string, [string, string, string]> = {
+    reachable: ['🟢', 'Opens from everywhere', 'Открывается отовсюду'],
+    russia_partial: ['🟠', 'Partly unreachable from Russia', 'Из России открывается не везде'],
+    russia_unreachable: ['🔴', 'Unreachable from Russia', 'Не открывается из России'],
+    port_unreachable: ['🔴', 'Port is not responding anywhere', 'Порт не отвечает нигде'],
+    unknown: ['⚪', 'No full result', 'Нет полного результата'],
+};
+
+export const verdictText = (verdict: string): string =>
+    tl(...((VERDICTS[verdict] ?? VERDICTS.unknown).slice(1) as [string, string]));
+
+/** Строки итога: «🔴 Не открывается из России» и по каждому порту «Порт 443 — Россия 0 из 3 · другие 3 из 3 · отчёт». */
+export function checkLines(brief: IWaveCheckBrief | null | undefined): string[] {
+    if (!brief || !Array.isArray(brief.ports) || !brief.ports.length) return [];
+    const [icon] = VERDICTS[brief.verdict] ?? VERDICTS.unknown;
+    const confirmed =
+        brief.verdict === 'russia_partial' && brief.confirmed
+            ? ` · ${tl('confirmed by a repeat check', 'подтверждено повторной проверкой')}`
+            : '';
+    const lines = [`${icon} <b>${esc(verdictText(brief.verdict))}</b>${esc(confirmed)}`];
+    const [main, ssh] = brief.ports;
+    const portLine = (p: IWaveCheckBrief['ports'][number], label: string) =>
+        `${esc(label)} — ${tl('Russia', 'Россия')} ${p.ruOk} ${tl('of', 'из')} ${p.ruTotal} · ${tl(
+            'other countries',
+            'другие страны',
+        )} ${p.foreignOk} ${tl('of', 'из')} ${p.foreignTotal}${
+            p.link ? ` · <a href="${esc(p.link)}">${tl('report', 'отчёт')}</a>` : ''
+        }`;
+    if (main) lines.push(portLine(main, `${tl('Port', 'Порт')} ${main.port}`));
+    if (ssh) {
+        lines.push(
+            ssh.verdict === 'port_unreachable'
+                ? `SSH (22): ${tl('not responding either — the server looks switched off', 'тоже не отвечает — сервер, похоже, выключен')}`
+                : ssh.verdict === 'unknown'
+                  ? `SSH (22): ${tl('no full result', 'нет полного результата')}`
+                  : `SSH (22): ${tl('responds — the server is alive, the connection port is closed', 'отвечает — сервер жив, закрыт порт подключения')}`,
+        );
+    }
+    return lines;
+}
+
+/** Нода не на связи с панелью — что видно снаружи. */
+export function outsideLine(brief: IWaveCheckBrief | null | undefined): null | string {
+    if (!brief) return null;
+    const text: Record<string, [string, string]> = {
+        reachable: [
+            'the port opens from everywhere — the server works, only the link with the panel is lost',
+            'порт открывается отовсюду — сервер работает, пропала только связь с панелью',
+        ],
+        russia_partial: [
+            'the port opens from abroad, from Russia — not everywhere',
+            'порт открывается из других стран, из России — не везде',
+        ],
+        russia_unreachable: [
+            'the port does not open from Russia, opens from other countries',
+            'из России порт не открывается, из других стран открывается',
+        ],
+        port_unreachable: [
+            'the port does not respond anywhere — the server looks off or the port is closed',
+            'порт не отвечает нигде — сервер, похоже, выключен или закрыт порт',
+        ],
+        unknown: ['Check-Host gave no full answer', 'Check-Host не дал полного ответа'],
+    };
+    const link = brief.ports[0]?.link;
+    return `${line(tl('Outside', 'Снаружи'), esc(tl(...(text[brief.verdict] ?? text.unknown))))}${
+        link ? ` · <a href="${esc(link)}">${tl('report', 'отчёт')}</a>` : ''
+    }`;
+}
+
+/** Подсказка про резервные IP к событию «Похоже на блокировку». */
+function reserveHint(reserve: unknown): null | string {
+    const r = reserve as { auto?: boolean; count?: number; domain?: boolean } | null | undefined;
+    if (!r) return null;
+    // Адрес ноды — домен: резервный IP в один клик не поставить, меняют запись в DNS.
+    if (r.domain)
+        return `💡 ${tl(
+            'The node address is a domain — change its IP in DNS',
+            'Адрес ноды — домен: смените его IP в DNS',
+        )}`;
+    if (r.auto && r.count)
+        return `🔀 ${tl(
+            '«Switch automatically» is on — the panel will try the reserve IPs',
+            'Включено «Переключать само» — панель попробует резервные IP',
+        )}`;
+    if (r.count)
+        return `💡 ${tl(
+            `Reserve IPs: ${r.count} — switch in the node window`,
+            `Резервных IP: ${r.count} — переключите в окне ноды`,
+        )}`;
+    return `💡 ${tl(
+        'No reserve IPs — add them in the node window to switch in one click',
+        'Резервных IP нет — добавьте их в окне ноды, чтобы переключать в одно нажатие',
+    )}`;
+}
 
 const nodeLine = (incident: IWaveIncident) => {
     const address = incident.details.address;
@@ -142,8 +255,29 @@ export function openMessage(incident: IWaveIncident, timeZone: string, repeat = 
             if (d.onlineBefore !== null && d.onlineBefore !== undefined) {
                 body.push(line(tl('Online before', 'Онлайн до сбоя'), num(d.onlineBefore)));
             }
+            const outside = outsideLine(d.outside as IWaveCheckBrief | undefined);
+            if (outside) body.push(outside);
             const payment = paymentHintLine(d.payment, timeZone);
             if (payment) body.push('', payment);
+            break;
+        }
+        case 'node_blocked':
+        case 'server_down': {
+            body.push(...checkLines(d.check as IWaveCheckBrief | undefined));
+            if (d.baseline !== undefined && d.low !== undefined) {
+                const base = Number(d.baseline);
+                const low = Number(d.low);
+                body.push(
+                    line(
+                        tl('Online', 'Онлайн'),
+                        `${num(low)} · ${tl('usually', 'обычно')} ${num(base)} (−${num(base ? (1 - low / base) * 100 : 0)} %)`,
+                    ),
+                );
+            }
+            if (incident.kind === 'node_blocked') {
+                const hint = reserveHint(d.reserve);
+                if (hint) body.push('', hint);
+            }
             break;
         }
         case 'cpu_high':
@@ -281,6 +415,26 @@ export function resolvedMessage(incident: IWaveIncident): null | string {
                 ),
                 ...(lasted ? [line(tl('Lasted', 'Длилось'), lasted)] : []),
             ].join('\n');
+        case 'node_blocked':
+        case 'server_down': {
+            const lines = head(tl('The node is reachable again', 'Нода снова доступна'));
+            lines.push(...checkLines(d.checkBack as IWaveCheckBrief | undefined));
+            if (d.addressFrom && d.addressTo) {
+                lines.push(
+                    line(
+                        tl('Address changed', 'Адрес сменили'),
+                        `<code>${esc(d.addressFrom)}</code> → <code>${esc(d.addressTo)}</code>`,
+                    ),
+                );
+            }
+            if (d.onlineNow !== null && d.onlineNow !== undefined) {
+                lines.push(
+                    line(tl('Online', 'Онлайн'), `${num(d.onlineNow)} ${tl('now', 'сейчас')}`),
+                );
+            }
+            if (lasted) lines.push(line(tl('Lasted', 'Длилось'), lasted));
+            return lines.join('\n');
+        }
         case 'online_drop':
             return [
                 ...head(tl('Online is back', 'Онлайн вернулся')),
@@ -300,12 +454,24 @@ export function reminderMessage(incident: IWaveIncident, hours: number): string 
     const title =
         incident.kind === 'wave'
             ? tl(`The wave is still going — ${lasted}`, `Волна всё ещё идёт — ${lasted}`)
-            : tl(`Still not responding — ${lasted}`, `Всё ещё не на связи — ${lasted}`);
+            : incident.kind === 'node_blocked'
+              ? tl(
+                    `Still unreachable from Russia — ${lasted}`,
+                    `Всё ещё не открывается из России — ${lasted}`,
+                )
+              : incident.kind === 'server_down'
+                ? tl(
+                      `The port is still not responding — ${lasted}`,
+                      `Порт всё ещё не отвечает — ${lasted}`,
+                  )
+                : tl(`Still not responding — ${lasted}`, `Всё ещё не на связи — ${lasted}`);
     const next = tl(`reminder, next in ${hours} h`, `напоминание, следующее через ${hours} ч`);
     return `⏰ <b>${esc(title)}</b>\n<i>${esc(next)}</i>`;
 }
 
 export interface IWaveGroupNode {
+    /** Что с нодой в волне: не на связи, не открывается из России, порт не отвечает. */
+    kind?: TWaveIncidentKind;
     name: string;
     /** Нода в волне: с какого времени не на связи. */
     since?: Date;
@@ -334,11 +500,19 @@ export function waveMessage(
     const head = finished
         ? `🌊 <b>${tl('Wave', 'Волна')} · ${group} — ${closedBy ? tl('closed', 'закрыта') : tl('over', 'закончилась')}</b>`
         : `🌊 <b>${tl('Wave', 'Волна')} · ${group}</b>`;
+    const onlyDown = nodes.every(
+        (node) => node.state !== 'down' || !node.kind || node.kind === 'node_down',
+    );
     const summary = !finished
-        ? tl(
-              `Not responding: ${down} of ${nodes.length} nodes`,
-              `Не на связи ${down} из ${nodes.length} нод`,
-          )
+        ? onlyDown
+            ? tl(
+                  `Not responding: ${down} of ${nodes.length} nodes`,
+                  `Не на связи ${down} из ${nodes.length} нод`,
+              )
+            : tl(
+                  `Trouble on ${down} of ${nodes.length} nodes`,
+                  `Сбой у ${down} из ${nodes.length} нод`,
+              )
         : closedBy
           ? tl(
                 `Closed manually: ${esc(closedBy)} · lasted ${lasted}`,
@@ -355,7 +529,13 @@ export function waveMessage(
         .map((node) => {
             switch (node.state) {
                 case 'down':
-                    return `🔴 <b>${esc(node.name)}</b> — ${tl('since', 'с')} ${node.since ? timeIn(node.since, timeZone) : '—'}${
+                    return `🔴 <b>${esc(node.name)}</b> — ${
+                        node.kind === 'node_blocked'
+                            ? `${tl('unreachable from Russia', 'не открывается из России')} `
+                            : node.kind === 'server_down'
+                              ? `${tl('port not responding', 'порт не отвечает')} `
+                              : ''
+                    }${tl('since', 'с')} ${node.since ? timeIn(node.since, timeZone) : '—'}${
                         node.payment
                             ? ` · 💳 ${node.payment.overdue ? tl('payment overdue', 'оплата просрочена') : tl('payment due soon', 'срок оплаты близко')}`
                             : ''
@@ -391,4 +571,80 @@ export function waveEndMessage(wave: IWaveIncident): string {
     return closedBy
         ? `☑️ <b>${tl('The wave was closed manually', 'Волна закрыта вручную')}</b> · ${esc(closedBy)} · ${tl('lasted', 'длилась')} ${lasted}`
         : `✅ <b>${tl('The wave is over', 'Волна закончилась')}</b> · ${tl('lasted', 'длилась')} ${lasted}`;
+}
+
+/** Нода переключена на резервный IP — вручную или само. */
+export function reserveSwitchedMessage(trace: {
+    by: 'auto' | 'manual';
+    from: string;
+    hostsChanged: number;
+    hostsFailed: number;
+    nodeName: string;
+    to: string;
+    user: null | string;
+}): string {
+    const hosts =
+        trace.hostsChanged || trace.hostsFailed
+            ? line(
+                  tl('Hosts', 'Хосты'),
+                  `${tl('updated', 'обновлено')} ${trace.hostsChanged}${
+                      trace.hostsFailed ? ` · ${tl('failed', 'не вышло')} ${trace.hostsFailed}` : ''
+                  }`,
+              )
+            : null;
+    const who =
+        trace.by === 'auto'
+            ? tl(
+                  'automatically — the address did not open from Russia',
+                  'само — адрес не открывался из России',
+              )
+            : `${tl('manually', 'вручную')}${trace.user ? ` · ${trace.user}` : ''}`;
+    return [
+        `🔀 <b>${esc(tl('The node is switched to a reserve IP', 'Нода переключена на резервный IP'))}</b>`,
+        `<b>${esc(trace.nodeName)}</b>`,
+        '',
+        line(
+            tl('Address', 'Адрес'),
+            `<code>${esc(trace.from)}</code> → <code>${esc(trace.to)}</code>`,
+        ),
+        ...(hosts ? [hosts] : []),
+        '',
+        `<i>${esc(who)}</i>`,
+    ].join('\n');
+}
+
+/** Само не переключило: ни один резервный адрес не открывается или Ремна не сменила адрес. */
+export function reserveFailedMessage(data: {
+    address: string;
+    nodeName: string;
+    reason: null | string;
+    tried: { ip: string; verdict: string }[];
+}): string {
+    const tried = data.tried.length
+        ? data.tried
+              .map(
+                  (item) =>
+                      `<code>${esc(item.ip)}</code> — ${esc(verdictText(item.verdict).toLowerCase())}`,
+              )
+              .join('\n')
+        : esc(tl('no reserve IPs', 'резервных IP нет'));
+    const why =
+        data.reason && data.reason !== 'none_reachable'
+            ? tl(
+                  `Remnawave did not change the node address: ${data.reason}`,
+                  `Ремна не сменила адрес ноды: ${data.reason}`,
+              )
+            : tl(
+                  'Add another reserve address or change the IP at the provider.',
+                  'Добавьте другой резервный адрес или смените IP у провайдера.',
+              );
+    return [
+        `⚠️ <b>${esc(tl('Reserve IPs do not respond — the node is not switched', 'Резервные IP не отвечают — нода не переключена'))}</b>`,
+        `<b>${esc(data.nodeName)}</b> · <code>${esc(data.address)}</code>`,
+        '',
+        `<b>${esc(tl('Checked', 'Проверены'))}:</b>`,
+        tried,
+        '',
+        `<i>${esc(why)}</i>`,
+    ].join('\n');
 }

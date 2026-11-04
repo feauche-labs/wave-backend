@@ -37,6 +37,19 @@ export interface IWaveMonitorSettings {
     /** …за столько минут. */
     waveWindowMinutes: number;
 
+    /** Доступность из России (Check-Host): проверять каждый адрес по расписанию. */
+    blockingEnabled: boolean;
+    /** …раз в столько часов (пока по ноде открыто событие о доступности — раз в 5 минут). */
+    blockingPeriodHours: number;
+    /** Порт проверки; 0 — порт, к которому подключаются люди (из подключений ноды, обычно 443). */
+    blockingPort: number;
+    /** Онлайн упал — сразу проверить снаружи: блокировка, сервер или ни то ни другое. */
+    blockingOnDrop: boolean;
+    /** Из России открывается не везде — повторить через минуту, прежде чем делать вывод. */
+    blockingConfirmPartial: boolean;
+    /** Нода не на связи с панелью — проверить её порт снаружи (сервер выключен или только связь с панелью). */
+    blockingOnDown: boolean;
+
     /** Напоминать о незакрытом сбое раз в столько часов (0 — не напоминать). */
     reminderHours: number;
     /** Предупреждения (нагрузка, память, канал, онлайн) — без звука. */
@@ -68,6 +81,12 @@ export const WAVE_MONITOR_DEFAULTS: IWaveMonitorSettings = {
     waveEnabled: true,
     waveMinNodes: 2,
     waveWindowMinutes: 10,
+    blockingEnabled: true,
+    blockingPeriodHours: 24,
+    blockingPort: 0,
+    blockingOnDrop: true,
+    blockingConfirmPartial: true,
+    blockingOnDown: true,
     reminderHours: 8,
     warnSilent: true,
     repeatQuietMinutes: 10,
@@ -88,6 +107,8 @@ const LIMITS: { [K in keyof IWaveMonitorSettings]?: [number, number] } = {
     onlineRecoveryPercent: [5, 100],
     waveMinNodes: [2, 100],
     waveWindowMinutes: [1, 120],
+    blockingPeriodHours: [1, 168],
+    blockingPort: [0, 65535],
     reminderHours: [0, 72],
     repeatQuietMinutes: [0, 240],
 };

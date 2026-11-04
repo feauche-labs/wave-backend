@@ -5,6 +5,8 @@ import { RawCacheService } from '@common/raw-cache';
 import { CACHE_KEYS } from '@libs/contracts/constants';
 import { TNodeSystemInfo, TNodeSystemStats } from '@libs/contracts/models/node-system.schema';
 
+import { WaveNodeChecksService } from '../nodes/wave-node-checks.service';
+import { briefOf, stepData, WaveBlockingService } from './wave-blocking.service';
 import { WaveIncidentNotifierService } from './wave-incident-notifier.service';
 import { IWaveIncident, WaveIncidentsService } from './wave-incidents.service';
 import { WaveMonitorSettingsService } from './wave-monitor-settings.service';
@@ -16,6 +18,7 @@ import {
     IWaveTimelineStep,
     maintenanceActive,
     TWaveMonitorAction,
+    WAVE_GROUP_KINDS,
     WAVE_INCIDENT_SEVERITY,
     WAVE_RESOURCE_KINDS,
 } from './wave-monitor.types';
@@ -44,6 +47,8 @@ export class WaveMonitorService implements OnApplicationBootstrap, OnModuleDestr
     private lastReminderCheck = 0;
     /** Напоминание поставлено в очередь, а отметка в базе ещё не записана — не повторяем. */
     private readonly reminded = new Map<string, number>();
+    /** Ноды, у которых сейчас идёт проверка падения онлайна (до полутора минут), — вторую не запускаем. */
+    private readonly dropChecking = new Set<string>();
 
     constructor(
         private readonly prisma: PrismaService,
@@ -52,9 +57,42 @@ export class WaveMonitorService implements OnApplicationBootstrap, OnModuleDestr
         private readonly metrics: WaveNodeMetricsService,
         private readonly settings: WaveMonitorSettingsService,
         private readonly notifier: WaveIncidentNotifierService,
+        private readonly blocking: WaveBlockingService,
+        private readonly checks: WaveNodeChecksService,
     ) {}
 
     public onApplicationBootstrap(): void {
+        // Проверки снаружи сами решают, что открыть или закрыть, а открывает и закрывает монитор (волна, Telegram).
+        this.blocking.attach({
+            open: async (input) => {
+                const settings = await this.settings.get();
+                const touched = new Set<string>();
+                await this.applyOpen(
+                    {
+                        type: 'open',
+                        kind: input.kind,
+                        node: input.node,
+                        openedAt: new Date(),
+                        details: input.details,
+                        timeline: input.timeline,
+                        severity: input.severity,
+                    },
+                    settings,
+                    touched,
+                );
+                await this.settleWaves(touched, touched, settings);
+            },
+            resolve: async (incident, reason, step, details) => {
+                const settings = await this.settings.get();
+                const touched = new Set<string>();
+                await this.applyResolve(
+                    { type: 'resolve', incident, reason, step, details },
+                    settings,
+                    touched,
+                );
+                await this.settleWaves(touched, touched, settings);
+            },
+        });
         const every = (ms: number, task: () => Promise<void>) => {
             const timer = setInterval(() => void task(), ms);
             timer.unref();
@@ -115,6 +153,9 @@ export class WaveMonitorService implements OnApplicationBootstrap, OnModuleDestr
                 settings,
             );
             await this.reminders(settings);
+            // Доступность снаружи: смена адреса при открытом событии и плановые проверки (раз в минуту, в фоне).
+            await this.blocking.observe(nodes, open);
+            void this.blocking.schedule(nodes, settings, baselines);
         } catch (error) {
             this.logger.warn(`Monitor: ${error instanceof Error ? error.message : String(error)}`);
         } finally {
@@ -189,6 +230,20 @@ export class WaveMonitorService implements OnApplicationBootstrap, OnModuleDestr
         touchedWaves: Set<string>,
     ): Promise<void> {
         const { node, kind } = action;
+
+        // Онлайн упал — сначала проверить снаружи: может, это блокировка или сервер; событие откроется по итогу.
+        if (kind === 'online_drop' && !action.verified && settings.blockingOnDrop) {
+            if (this.dropChecking.has(node.uuid)) return;
+            this.dropChecking.add(node.uuid);
+            void this.openAfterDrop(action, settings)
+                .catch((error: unknown) =>
+                    this.logger.warn(`Online drop ${node.name}: ${String(error)}`),
+                )
+                .finally(() => this.dropChecking.delete(node.uuid));
+            return;
+        }
+
+        const grouped = (WAVE_GROUP_KINDS as readonly string[]).includes(kind);
         const group = node.providerUuid
             ? { key: `provider:${node.providerUuid}`, name: node.providerName ?? '—' }
             : node.countryCode && node.countryCode !== 'XX'
@@ -197,19 +252,19 @@ export class WaveMonitorService implements OnApplicationBootstrap, OnModuleDestr
 
         // Нода не отвечает, а оплата её сервера просрочена или подходит к сроку — подскажем проверить оплату.
         const payment =
-            kind === 'node_down'
+            kind === 'node_down' || kind === 'server_down'
                 ? await findPaymentHint(this.prisma, node.uuid).catch(() => null)
                 : null;
 
         const incident = await this.incidents.create({
             kind,
-            severity: WAVE_INCIDENT_SEVERITY[kind],
+            severity: action.severity ?? WAVE_INCIDENT_SEVERITY[kind],
             nodeUuid: node.uuid,
             nodeName: node.name,
             openedAt: action.openedAt,
             timeline: action.timeline,
-            groupKey: kind === 'node_down' ? (group?.key ?? null) : null,
-            groupName: kind === 'node_down' ? (group?.name ?? null) : null,
+            groupKey: grouped ? (group?.key ?? null) : null,
+            groupName: grouped ? (group?.name ?? null) : null,
             details: {
                 ...action.details,
                 address: node.port ? `${node.address}:${node.port}` : node.address,
@@ -222,7 +277,17 @@ export class WaveMonitorService implements OnApplicationBootstrap, OnModuleDestr
             },
         });
 
-        if (kind === 'node_down' && settings.waveEnabled && group) {
+        // Нода не на связи — заглянуть снаружи: выключен сервер или пропала только связь с панелью.
+        const diagnose =
+            kind === 'node_down' && settings.blockingOnDown
+                ? this.blocking
+                      .diagnoseDown(node, incident.uuid)
+                      .catch((error: unknown) =>
+                          this.logger.warn(`Outside check ${node.name}: ${String(error)}`),
+                      )
+                : null;
+
+        if (grouped && settings.waveEnabled && group) {
             if (await this.joinWave(incident, group, settings, touchedWaves)) return;
         }
 
@@ -234,7 +299,90 @@ export class WaveMonitorService implements OnApplicationBootstrap, OnModuleDestr
                       new Date(Date.now() - settings.repeatQuietMinutes * 60_000),
                   )
                 : null;
-        this.notifier.opened(incident, settings, repeatOf?.telegram ? repeatOf : null);
+        const notify = () =>
+            this.notifier.opened(incident, settings, repeatOf?.telegram ? repeatOf : null);
+        // Сообщение «не на связи» — после проверки снаружи (до полуминуты), чтобы в нём уже был её итог.
+        if (diagnose) void diagnose.finally(notify);
+        else notify();
+    }
+
+    /** Падение онлайна: проверка снаружи решает, что открыть — блокировку, «порт не отвечает» или «онлайн упал». */
+    private async openAfterDrop(
+        action: Extract<TWaveMonitorAction, { type: 'open' }>,
+        settings: IWaveMonitorSettings,
+    ): Promise<void> {
+        try {
+            const { kind, check } = await this.blocking.verifyDrop(action.node, settings);
+            const brief = check ? briefOf(check) : null;
+            const severity =
+                kind === 'online_drop'
+                    ? 'warn'
+                    : check?.verdict === 'russia_partial'
+                      ? 'warn'
+                      : 'crit';
+            const touched = new Set<string>();
+            // Пока шла проверка, событие уже могли открыть (например, плановой проверкой) — второе не заводим.
+            const open = await this.incidents.listOpen();
+            if (
+                open.some(
+                    (incident) =>
+                        incident.nodeUuid === action.node.uuid &&
+                        (incident.kind === kind ||
+                            (kind !== 'online_drop' &&
+                                (incident.kind === 'node_blocked' ||
+                                    incident.kind === 'server_down'))),
+                )
+            ) {
+                return;
+            }
+            await this.applyOpen(
+                {
+                    ...action,
+                    kind,
+                    verified: true,
+                    severity,
+                    details: {
+                        ...action.details,
+                        ...(brief ? { check: brief } : {}),
+                        ...(kind === 'node_blocked'
+                            ? { reserve: await this.blocking.reserveInfo(action.node.uuid) }
+                            : {}),
+                    },
+                    timeline: [
+                        ...action.timeline,
+                        ...(brief
+                            ? [
+                                  {
+                                      at: new Date().toISOString(),
+                                      step: 'outside_check',
+                                      tone:
+                                          kind === 'online_drop'
+                                              ? ('info' as const)
+                                              : ('bad' as const),
+                                      data: stepData(brief),
+                                  },
+                              ]
+                            : []),
+                    ],
+                },
+                settings,
+                touched,
+            );
+            await this.settleWaves(touched, touched, settings);
+        } catch (error) {
+            this.logger.warn(`Online drop check ${action.node.name}: ${String(error)}`);
+            // Проверка не удалась — открываем как было: «онлайн упал». Но если событие уже успело открыться
+            // (сбой случился после записи), второе не заводим.
+            const open = await this.incidents.listOpen();
+            const opened = open.some(
+                (incident) =>
+                    incident.nodeUuid === action.node.uuid &&
+                    (incident.kind === 'online_drop' ||
+                        incident.kind === 'node_blocked' ||
+                        incident.kind === 'server_down'),
+            );
+            if (!opened) await this.applyOpen({ ...action, verified: true }, settings, new Set());
+        }
     }
 
     private async applyResolve(
@@ -387,6 +535,7 @@ export class WaveMonitorService implements OnApplicationBootstrap, OnModuleDestr
         try {
             await this.metrics.cleanup();
             await this.incidents.cleanup();
+            await this.checks.cleanup();
             for (const [uuid, at] of this.reminded) {
                 if (Date.now() - at > 3 * 86_400_000) this.reminded.delete(uuid);
             }

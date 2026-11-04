@@ -105,6 +105,11 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
         path: /^\/api\/wave\/nodes\/[^/]+\/reserve\/switch$/,
         action: 'Switched a node to a reserve IP',
     },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/nodes\/[^/]+\/reserve\/auto$/,
+        action: 'Changed automatic switching to a reserve IP',
+    },
     { method: 'POST', path: /^\/api\/wave\/billing\/items$/, action: 'Added a payment' },
     { method: 'PUT', path: /^\/api\/wave\/billing\/items\/[^/]+$/, action: 'Changed a payment' },
     {
@@ -155,8 +160,9 @@ const SKIP = [
     /^\/api\/auth\/(status|refresh)/,
     // Превью иконки провайдера ничего не меняет.
     /^\/api\/wave\/billing\/providers\/icon-preview$/,
-    // Проверка резервного адреса ничего не меняет.
+    // Проверка доступности адреса (рабочего или резервного) ничего не меняет.
     /^\/api\/wave\/nodes\/[^/]+\/reserve\/check(-primary)?$/,
+    /^\/api\/wave\/nodes\/[^/]+\/checks$/,
 ];
 
 /**

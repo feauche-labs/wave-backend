@@ -2,6 +2,8 @@
 
 export const WAVE_INCIDENT_KINDS = [
     'node_down',
+    'node_blocked',
+    'server_down',
     'cpu_high',
     'mem_high',
     'channel_high',
@@ -10,6 +12,15 @@ export const WAVE_INCIDENT_KINDS = [
 ] as const;
 export type TWaveIncidentKind = (typeof WAVE_INCIDENT_KINDS)[number];
 export type TWaveResourceKind = 'channel_high' | 'cpu_high' | 'mem_high';
+/** Доступность адреса (Check-Host): не открывается из России или порт не отвечает нигде. */
+export type TWaveReachKind = 'node_blocked' | 'server_down';
+export const WAVE_REACH_KINDS: readonly TWaveReachKind[] = ['node_blocked', 'server_down'];
+/** Виды, которые собираются в волну по провайдеру или стране. */
+export const WAVE_GROUP_KINDS: readonly TWaveIncidentKind[] = [
+    'node_down',
+    'node_blocked',
+    'server_down',
+];
 export const WAVE_RESOURCE_KINDS: readonly TWaveResourceKind[] = [
     'cpu_high',
     'mem_high',
@@ -21,6 +32,8 @@ export type TWaveIncidentStatus = 'open' | 'resolved';
 
 export const WAVE_INCIDENT_SEVERITY: Record<TWaveIncidentKind, TWaveIncidentSeverity> = {
     node_down: 'crit',
+    node_blocked: 'crit',
+    server_down: 'crit',
     wave: 'crit',
     cpu_high: 'warn',
     mem_high: 'warn',
@@ -90,6 +103,7 @@ export interface IWaveOpenIncident {
     kind: TWaveIncidentKind;
     nodeUuid: null | string;
     openedAt: Date;
+    severity?: TWaveIncidentSeverity;
     status: TWaveIncidentStatus;
     uuid: string;
     waveUuid: null | string;
@@ -101,8 +115,12 @@ export type TWaveMonitorAction =
           kind: TWaveIncidentKind;
           node: IWaveMonitorNode;
           openedAt: Date;
+          /** Своя важность (иначе — по виду события). */
+          severity?: TWaveIncidentSeverity;
           timeline: IWaveTimelineStep[];
           type: 'open';
+          /** Падение онлайна уже проверено снаружи — второй раз не проверять. */
+          verified?: boolean;
       }
     | {
           details?: Record<string, unknown>;

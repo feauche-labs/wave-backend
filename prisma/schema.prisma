@@ -744,6 +744,29 @@ model WaveNodeMetric {
   @@map("wave_node_metrics")
 }
 
+/// Wave: проверки доступности адресов нод через Check-Host (вручную, мониторингом, перед переключением на резервный
+/// IP). Итог по главному порту и подробности по каждому порту и точке. Хранятся 30 дней.
+model WaveNodeCheck {
+  uuid      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  nodeUuid  String   @map("node_uuid") @db.Uuid
+  address   String
+  /// manual — из окна ноды; monitor — по расписанию; drop — при падении онлайна; down — нода не на связи;
+  /// reserve — резервный адрес; auto — перед автопереключением.
+  source    String
+  /// reachable · russia_partial · russia_unreachable · port_unreachable · unknown
+  verdict   String
+  /// Частичная недоступность подтверждена повторной проверкой.
+  confirmed Boolean  @default(false)
+  /// Итог по каждому порту (главный первым): порт, итог, ссылка на отчёт, точки России и других стран.
+  ports     Json     @default("[]")
+  error     String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([nodeUuid, createdAt])
+  @@index([createdAt])
+  @@map("wave_node_checks")
+}
+
 /// Wave: биллинг — что и когда оплачивать (серверы, аренда, домены, сертификаты, прочее). Деньги — в копейках/центах.
 /// Провайдер — из infra_providers Ремны, ноды — копия [{ uuid, name }]; связей нет нарочно: оплата и её история
 /// остаются, если провайдера или ноду удалили.

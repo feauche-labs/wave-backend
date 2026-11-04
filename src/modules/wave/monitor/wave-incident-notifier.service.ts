@@ -8,6 +8,8 @@ import {
     IWaveGroupNode,
     openMessage,
     reminderMessage,
+    reserveFailedMessage,
+    reserveSwitchedMessage,
     resolvedMessage,
     waveEndMessage,
     waveMessage,
@@ -17,6 +19,8 @@ import { TWaveIncidentKind } from './wave-monitor.types';
 
 const EVENT_OF: Record<TWaveIncidentKind, TWaveTelegramEvent> = {
     node_down: 'wave.node_down',
+    node_blocked: 'wave.node_blocked',
+    server_down: 'wave.server_down',
     cpu_high: 'wave.cpu_high',
     mem_high: 'wave.mem_high',
     channel_high: 'wave.channel_high',
@@ -105,6 +109,47 @@ export class WaveIncidentNotifierService {
         });
     }
 
+    /**
+     * Переключение на резервный IP — ответом на открытое событие ноды (блокировка, не на связи), если оно ушло в
+     * Telegram, иначе отдельным сообщением.
+     */
+    public reserveSwitched(
+        trace: Parameters<typeof reserveSwitchedMessage>[0] & { nodeUuid: string },
+    ): void {
+        if (!this.telegram.isOn('wave.reserve_switched')) return;
+        this.telegram.enqueue(async () => {
+            await this.telegram.send(reserveSwitchedMessage(trace), {
+                replyTo: await this.openRef(trace.nodeUuid),
+            });
+        });
+    }
+
+    /** Само не переключило — тоже ответом на событие ноды. */
+    public reserveFailed(
+        data: Parameters<typeof reserveFailedMessage>[0] & { nodeUuid: string },
+    ): void {
+        if (!this.telegram.isOn('wave.reserve_switched')) return;
+        this.telegram.enqueue(async () => {
+            await this.telegram.send(reserveFailedMessage(data), {
+                replyTo: await this.openRef(data.nodeUuid),
+            });
+        });
+    }
+
+    /** Сообщение открытого события ноды (сама нода или её волна) — чтобы ответить на него. */
+    private async openRef(nodeUuid: string) {
+        const open = await this.prisma.waveNodeIncident.findMany({
+            where: { nodeUuid, status: 'open' },
+            orderBy: { openedAt: 'desc' },
+            select: { uuid: true, waveUuid: true },
+        });
+        for (const row of open) {
+            const incident = await this.incidents.get(row.waveUuid ?? row.uuid);
+            if (incident?.telegram) return incident.telegram;
+        }
+        return undefined;
+    }
+
     public remind(incident: IWaveIncident, hours: number): void {
         if (!incident.telegram || !this.telegram.isOn('wave.reminder')) return;
         const ref = incident.telegram;
@@ -121,6 +166,7 @@ export class WaveIncidentNotifierService {
     private async groupNodes(wave: IWaveIncident): Promise<IWaveGroupNode[]> {
         const members = await this.incidents.members(wave.uuid);
         const result: IWaveGroupNode[] = members.map((member) => ({
+            kind: member.kind,
             name: member.nodeName ?? '—',
             state:
                 member.status === 'open'

@@ -9,7 +9,8 @@ import { auditSectionOf, WAVE_AUDIT_SECTIONS } from './wave-audit.sections';
 export interface IWaveAuditEntry {
     action: string;
     actorName: null | string;
-    actorType: 'admin' | 'api' | 'guest';
+    /** system — сделала сама панель (например, «Переключать само»). */
+    actorType: 'admin' | 'api' | 'guest' | 'system';
     actorUuid: null | string;
     durationMs: number;
     ip: null | string;

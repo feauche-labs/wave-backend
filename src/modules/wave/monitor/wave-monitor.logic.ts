@@ -387,7 +387,14 @@ export class WaveMonitorLogic {
             w.dropStreak++;
             w.dropOkStreak = 0;
             w.dropLow = Math.min(w.dropLow ?? online, online);
-            if (!drop && !w.disarmed.has('online_drop') && w.dropStreak >= s.onlineConfirmChecks) {
+            // Открыто «похоже на блокировку» или «порт не отвечает» — падение онлайна уже объяснено им.
+            const explained = incidents.has('node_blocked') || incidents.has('server_down');
+            if (
+                !drop &&
+                !explained &&
+                !w.disarmed.has('online_drop') &&
+                w.dropStreak >= s.onlineConfirmChecks
+            ) {
                 actions.push({
                     type: 'open',
                     kind: 'online_drop',

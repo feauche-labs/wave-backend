@@ -15,10 +15,13 @@ export type TWaveTelegramEvent =
     | 'wave.channel_high'
     | 'wave.cpu_high'
     | 'wave.mem_high'
+    | 'wave.node_blocked'
     | 'wave.node_down'
     | 'wave.node_up'
     | 'wave.online_drop'
     | 'wave.reminder'
+    | 'wave.reserve_switched'
+    | 'wave.server_down'
     | 'wave.wave';
 
 const LEGACY: Partial<Record<TWaveTelegramEvent, string>> = {
