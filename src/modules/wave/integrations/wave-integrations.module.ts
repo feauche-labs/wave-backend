@@ -5,6 +5,8 @@ import { WaveIncidentsService } from '../monitor/wave-incidents.service';
 import { WaveMonitorSettingsService } from '../monitor/wave-monitor-settings.service';
 import { WaveDnsAutoService } from './wave-dns-auto.service';
 import { WaveDnsService } from './wave-dns.service';
+import { WaveDpiAutoService } from './wave-dpi-auto.service';
+import { WaveDpiService } from './wave-dpi.service';
 import { WaveIntegrationsTelegramService } from './wave-integrations-telegram.service';
 import { WaveIntegrationsController } from './wave-integrations.controller';
 import { WaveIntegrationsService } from './wave-integrations.service';
@@ -16,8 +18,13 @@ export const WAVE_DNS_PROVIDERS = [
     WaveIntegrationsTelegramService,
 ];
 
-/** Общее для обоих процессов: подключения и DNS. */
-export const WAVE_INTEGRATIONS_SHARED = [...WAVE_DNS_PROVIDERS, WaveIncidentsService];
+/** Общее для обоих процессов: подключения, DNS и DPI Checker. */
+export const WAVE_INTEGRATIONS_SHARED = [
+    ...WAVE_DNS_PROVIDERS,
+    WaveIncidentsService,
+    WaveMonitorSettingsService,
+    WaveDpiService,
+];
 
 /** Wave: интеграции — страницы и ручные замены, в процессе API. */
 @Module({
@@ -28,8 +35,8 @@ export const WAVE_INTEGRATIONS_SHARED = [...WAVE_DNS_PROVIDERS, WaveIncidentsSer
 })
 export class WaveIntegrationsModule {}
 
-/** Wave: автозамена DNS-записей раз в минуту — только в процессе планировщика (он один). */
+/** Wave: автозамена DNS-записей и DPI Checker в фоне (итоги, расписание) — только в процессе планировщика. */
 @Module({
-    providers: [...WAVE_INTEGRATIONS_SHARED, WaveMonitorSettingsService, WaveDnsAutoService],
+    providers: [...WAVE_INTEGRATIONS_SHARED, WaveDnsAutoService, WaveDpiAutoService],
 })
 export class WaveIntegrationsSchedulerModule {}

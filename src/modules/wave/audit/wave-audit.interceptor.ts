@@ -159,6 +159,31 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
     },
     {
         method: 'POST',
+        path: /^\/api\/wave\/integrations\/dpi\/checks$/,
+        action: 'Started a DPI check',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/integrations\/dpi\/checks\/[^/]+\/cancel$/,
+        action: 'Cancelled a DPI check',
+    },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/integrations\/dpi\/schedule$/,
+        action: 'Changed the DPI check schedule',
+    },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/integrations\/dpi\/key-user$/,
+        action: 'Changed the user for VLESS keys',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/integrations\/dpi\/tools\/probe$/,
+        action: 'Started a subnet probe',
+    },
+    {
+        method: 'POST',
         path: /^\/api\/wave\/billing\/import$/,
         action: 'Imported payments from node billing',
     },
@@ -185,6 +210,9 @@ const SKIP = [
     /^\/api\/wave\/nodes\/[^/]+\/checks$/,
     // Перечитать записи и баланс сервиса — ничего не меняет.
     /^\/api\/wave\/integrations\/dns\/refresh$/,
+    // Цена до запуска и бесплатный поиск соседей ничего не меняют.
+    /^\/api\/wave\/integrations\/dpi\/estimate$/,
+    /^\/api\/wave\/integrations\/dpi\/tools\/noisy$/,
     /^\/api\/wave\/integrations\/[^/]+\/refresh$/,
 ];
 

@@ -26,6 +26,8 @@ import type { IJWTAuthPayload } from '@modules/auth/interfaces';
 
 import { tl } from '../wave-language';
 import { WaveDnsService } from './wave-dns.service';
+import { DPI_LOCATIONS, isDpiLocation, TDpiLocation } from './wave-dpi.logic';
+import { IDpiRunBody, WaveDpiService } from './wave-dpi.service';
 import { WaveIntegrationsService } from './wave-integrations.service';
 import {
     isWaveIntegration,
@@ -52,6 +54,42 @@ const text = (value: unknown, min: number, max: number): string | undefined => {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const uuidOf = (value: unknown, name: string): string => {
+    if (typeof value !== 'string' || !UUID.test(value))
+        throw new BadRequestException(`${name} expected`);
+    return value;
+};
+
+const idsOf = (value: unknown, max: number): number[] => {
+    if (!Array.isArray(value) || value.length > max) throw new BadRequestException('ids expected');
+    const ids = value.map(Number);
+    if (ids.some((id) => !Number.isInteger(id) || id <= 0))
+        throw new BadRequestException('ids expected');
+    return ids;
+};
+
+const locationOf = (value: unknown): TDpiLocation | undefined => {
+    if (value === undefined || value === null || value === '') return undefined;
+    if (!isDpiLocation(value))
+        throw new BadRequestException(`location: ${DPI_LOCATIONS.join(', ')}`);
+    return value;
+};
+
+/** Тело запуска и оценки DPI: нода, режим, ключ (для VLESS), точки, страна. */
+const runOf = (body: unknown): IDpiRunBody => {
+    const value = (body ?? {}) as Record<string, unknown>;
+    if (value.mode !== 'ip' && value.mode !== 'vpn')
+        throw new BadRequestException('mode: ip or vpn');
+    const key = text(value.key, 1, 8192);
+    return {
+        nodeUuid: uuidOf(value.nodeUuid, 'nodeUuid'),
+        mode: value.mode,
+        ...(key ? { key } : {}),
+        popIds: idsOf(value.popIds ?? [], 100),
+        location: locationOf(value.location),
+    };
+};
+
 /**
  * Wave: интеграции — подключение сервисов (ключи хранятся зашифрованными и в браузер не уходят) и DNS-записи:
  * список, замена адреса, автозамена, история. Только для администратора панели: токены API сюда не пускаются.
@@ -65,6 +103,7 @@ export class WaveIntegrationsController {
     constructor(
         private readonly integrations: WaveIntegrationsService,
         private readonly dns: WaveDnsService,
+        private readonly dpi: WaveDpiService,
     ) {}
 
     @Get()
@@ -130,6 +169,142 @@ export class WaveIntegrationsController {
                 'manual',
                 admin?.username ?? null,
             ),
+        };
+    }
+
+    // ── DPI Checker ─────────────────────────────────────────────────────────────────
+
+    @Get('dpi')
+    @HttpCode(HttpStatus.OK)
+    async dpiOverview() {
+        return { response: await this.dpi.overview() };
+    }
+
+    @Get('dpi/checks/:id')
+    @HttpCode(HttpStatus.OK)
+    async dpiDetail(@Param('id') id: string) {
+        return { response: await this.dpi.detail(id) };
+    }
+
+    /** Сколько спишут — бесплатно, до запуска. */
+    @Post('dpi/estimate')
+    @HttpCode(HttpStatus.OK)
+    async dpiEstimate(@Body() body: unknown) {
+        return { response: await this.dpi.estimate(runOf(body)) };
+    }
+
+    @Post('dpi/checks')
+    @HttpCode(HttpStatus.OK)
+    async dpiStart(@Body() body: unknown) {
+        const requestId = uuidOf((body as { requestId?: unknown } | null)?.requestId, 'requestId');
+        return { response: await this.dpi.start(runOf(body), 'manual', requestId) };
+    }
+
+    @Post('dpi/checks/:id/cancel')
+    @HttpCode(HttpStatus.OK)
+    async dpiCancel(@Param('id') id: string) {
+        return { response: await this.dpi.cancel(id) };
+    }
+
+    @Get('dpi/pops')
+    @HttpCode(HttpStatus.OK)
+    async dpiPops(@Query('location') location?: string) {
+        return { response: await this.dpi.pops(locationOf(location) ?? 'russia') };
+    }
+
+    @Get('dpi/key-user')
+    @HttpCode(HttpStatus.OK)
+    async dpiKeyUser() {
+        return { response: await this.dpi.keyUser() };
+    }
+
+    @Put('dpi/key-user')
+    @HttpCode(HttpStatus.OK)
+    async dpiSetKeyUser(@Body() body: unknown) {
+        const value = (body as { username?: unknown } | null)?.username;
+        const username = value === null || value === '' ? null : text(value, 1, 64);
+        return { response: await this.dpi.setKeyUser(username ?? null) };
+    }
+
+    @Get('dpi/key/:node')
+    @HttpCode(HttpStatus.OK)
+    async dpiKeyPreview(@Param('node') node: string) {
+        return { response: await this.dpi.keyPreview(uuidOf(node, 'node')) };
+    }
+
+    @Get('dpi/tools/rkn/:node')
+    @HttpCode(HttpStatus.OK)
+    async dpiRkn(@Param('node') node: string) {
+        return { response: await this.dpi.rkn(uuidOf(node, 'node')) };
+    }
+
+    @Get('dpi/tools/noisy/quota')
+    @HttpCode(HttpStatus.OK)
+    async dpiNoisyQuota() {
+        return { response: await this.dpi.noisyQuota() };
+    }
+
+    @Post('dpi/tools/noisy')
+    @HttpCode(HttpStatus.OK)
+    async dpiNoisyStart(@Body() body: unknown) {
+        return {
+            response: await this.dpi.noisyStart(
+                uuidOf((body as { nodeUuid?: unknown } | null)?.nodeUuid, 'nodeUuid'),
+            ),
+        };
+    }
+
+    @Get('dpi/tools/noisy/:id')
+    @HttpCode(HttpStatus.OK)
+    async dpiNoisy(@Param('id') id: string) {
+        return { response: await this.dpi.noisy(id) };
+    }
+
+    @Post('dpi/tools/probe')
+    @HttpCode(HttpStatus.OK)
+    async dpiProbeStart(@Body() body: unknown) {
+        const value = (body ?? {}) as Record<string, unknown>;
+        return {
+            response: await this.dpi.probeStart(
+                uuidOf(value.nodeUuid, 'nodeUuid'),
+                uuidOf(value.requestId, 'requestId'),
+            ),
+        };
+    }
+
+    @Get('dpi/tools/probe/:id')
+    @HttpCode(HttpStatus.OK)
+    async dpiProbe(@Param('id') id: string) {
+        return { response: await this.dpi.probe(id) };
+    }
+
+    /** Расписание: раз в 15 минут … неделю, только по IP в России. */
+    @Put('dpi/schedule')
+    @HttpCode(HttpStatus.OK)
+    async dpiSchedule(@Body() body: unknown) {
+        const value = (body ?? {}) as Record<string, unknown>;
+        const minutes = Number(value.minutes);
+        if (
+            typeof value.enabled !== 'boolean' ||
+            !Number.isInteger(minutes) ||
+            minutes < 15 ||
+            minutes > 10_080
+        )
+            throw new BadRequestException(
+                tl(
+                    'The schedule runs from every 15 minutes to once a week.',
+                    'Расписание — от раза в 15 минут до раза в неделю.',
+                ),
+            );
+        if (!Array.isArray(value.nodes) || value.nodes.length > 100)
+            throw new BadRequestException('nodes expected');
+        return {
+            response: await this.dpi.setSchedule({
+                enabled: value.enabled,
+                minutes,
+                nodes: value.nodes.map((node) => uuidOf(node, 'nodes')),
+                pops: idsOf(value.pops ?? [], 100),
+            }),
         };
     }
 

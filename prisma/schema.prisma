@@ -792,6 +792,38 @@ model WaveDnsChange {
   @@map("wave_dns_changes")
 }
 
+/// Wave: проверки DPI Checker, запущенные из панели (вручную и по расписанию) — к какой ноде относятся и чем
+/// кончились. Итог собирает планировщик в фоне, даже если страницу никто не открывал. Хранятся 180 дней.
+model WaveDpiCheck {
+  checkId     String    @id @map("check_id")
+  /// Номер окна запуска: повторное нажатие не запустит вторую платную проверку.
+  requestId   String?   @unique @map("request_id")
+  /// Чей ключ DPI Checker (начало отпечатка): после смены аккаунта старые проверки не смешиваются с новыми.
+  account     String
+  nodeUuid    String?   @map("node_uuid") @db.Uuid
+  nodeName    String?   @map("node_name")
+  /// ip — по адресу; vpn — по ключу VLESS.
+  mode        String
+  location    String
+  /// manual — из окна; schedule — по расписанию.
+  source      String
+  status      String
+  success     Int?
+  total       Int       @default(0)
+  unknown     Int       @default(0)
+  cost        Float?
+  /// Точки проверки: город, открылась ли, почему нет, задержка, TLS.
+  results     Json      @default("[]")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  completedAt DateTime? @map("completed_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@index([nodeUuid, createdAt])
+  @@index([status])
+  @@index([createdAt])
+  @@map("wave_dpi_checks")
+}
+
 /// Wave: биллинг — что и когда оплачивать (серверы, аренда, домены, сертификаты, прочее). Деньги — в копейках/центах.
 /// Провайдер — из infra_providers Ремны, ноды — копия [{ uuid, name }]; связей нет нарочно: оплата и её история
 /// остаются, если провайдера или ноду удалили.
