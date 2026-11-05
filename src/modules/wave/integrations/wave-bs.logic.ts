@@ -573,36 +573,57 @@ export const wsInputOf = (ws: TBsWs): IBsWsExitInput[] =>
         enabled: exit.enabled,
     }));
 
-/** Списки равны по содержанию (порядок важен: у аренды первый основной — главный). */
-export function sameExits(
-    left: {
-        backup?: boolean;
-        enabled?: boolean;
-        host: string;
-        port: number;
-        weight?: null | number;
-    }[],
-    right: {
-        backup?: boolean;
-        enabled?: boolean;
-        host: string;
-        port: number;
-        weight?: null | number;
-    }[],
-): boolean {
-    const norm = (list: typeof left) =>
-        list.map((row) =>
-            [exitKey(row), row.weight ?? 1, !!row.backup, row.enabled ?? true].join('|'),
-        );
-    return JSON.stringify(norm(left)) === JSON.stringify(norm(right));
-}
-
 interface IDiffRow {
     backup?: boolean;
     enabled?: boolean;
     host: string;
+    max_connections?: null | number;
     port: number;
     weight?: null | number;
+}
+
+/** Списки равны по содержанию (порядок важен: у аренды первый основной — главный). Лимит подключений — тоже. */
+export function sameExits(left: IDiffRow[], right: IDiffRow[]): boolean {
+    const norm = (list: IDiffRow[]) =>
+        list.map((row) =>
+            [
+                exitKey(row),
+                row.weight ?? 1,
+                !!row.backup,
+                row.enabled ?? true,
+                row.max_connections ?? null,
+            ].join('|'),
+        );
+    return JSON.stringify(norm(left)) === JSON.stringify(norm(right));
+}
+
+/**
+ * Переключение ноды на резервный IP: выходы со старым адресом — на новый; порт, вес, роль и лимит — как были. Если
+ * выход с новым адресом и тем же портом уже есть, две строки сливаются в одну (иначе сервис отклонит повтор, и мост
+ * останется на мёртвом адресе): основной важнее запасного, включённый — выключенного, вес и лимит — больший.
+ */
+export function swapExitHost<T extends IDiffRow>(rows: T[], from: string, to: string): T[] {
+    const old = exitKey({ host: from, port: 0 });
+    const out: T[] = [];
+    for (const row of rows) {
+        const next = exitKey({ host: row.host, port: 0 }) === old ? { ...row, host: to } : row;
+        const twin = out.findIndex((item) => exitKey(item) === exitKey(next));
+        if (twin < 0) {
+            out.push(next);
+            continue;
+        }
+        const kept = out[twin];
+        const merged: IDiffRow = { ...kept, backup: !!kept.backup && !!next.backup };
+        if ('weight' in kept) merged.weight = Math.max(kept.weight ?? 1, next.weight ?? 1);
+        if ('enabled' in kept) merged.enabled = (kept.enabled ?? true) || (next.enabled ?? true);
+        if ('max_connections' in kept)
+            merged.max_connections =
+                kept.max_connections == null || next.max_connections == null
+                    ? null
+                    : Math.max(kept.max_connections, next.max_connections);
+        out[twin] = merged as T;
+    }
+    return out;
 }
 
 /** Что изменилось: добавлено, убрано, поменяли вес, роль или включённость. */
@@ -632,6 +653,15 @@ export function exitsDiff(before: IDiffRow[], after: IDiffRow[]) {
             );
         if ((previous.enabled ?? true) !== (row.enabled ?? true))
             parts.push(row.enabled ? tl('enabled', 'включён') : tl('disabled', 'выключен'));
+        const limit = (value: null | number | undefined) =>
+            value == null ? tl('no limit', 'без лимита') : String(value);
+        if ((previous.max_connections ?? null) !== (row.max_connections ?? null))
+            parts.push(
+                tl(
+                    `limit ${limit(previous.max_connections)} → ${limit(row.max_connections)}`,
+                    `лимит ${limit(previous.max_connections)} → ${limit(row.max_connections)}`,
+                ),
+            );
         return parts.length ? [`${exitKey(row)}: ${parts.join(', ')}`] : [];
     });
     return { added, removed, changed };

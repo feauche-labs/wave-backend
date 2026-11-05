@@ -276,10 +276,14 @@ export function bsErrorText(code: string, details: unknown = null, status = 0): 
               .map(asObject)
               .filter((row) => typeof row.message === 'string' && /[А-Яа-яЁё]/.test(row.message))
               .map((row) => {
-                  const index = Number(row.index);
+                  // Номер — только настоящее целое: null, '' и false иначе превратились бы в «Выход 1».
+                  const index =
+                      typeof row.index === 'number' && Number.isInteger(row.index)
+                          ? row.index
+                          : null;
                   const label =
                       code === 'invalid_exits' ? tl('Server', 'Сервер') : tl('Exit', 'Выход');
-                  return `${Number.isInteger(index) ? `${label} ${index + 1}: ` : ''}${String(row.message)}`;
+                  return `${index === null ? '' : `${label} ${index + 1}: `}${String(row.message)}`;
               })
         : [];
     return [base + pause, ...rows].join(' ');

@@ -274,6 +274,7 @@ export class WaveAuditInterceptor implements NestInterceptor {
         const params = request.params as Record<string, string | undefined>;
         const body = (request.body ?? {}) as Record<string, unknown>;
         const uuid = params.uuid ?? params.userId ?? params.id;
+        if (uuid && (await this.audit.isRepeat(path, uuid))) return next.handle();
         // Имя удаляемого объекта узнаём до удаления.
         const resolvedBefore = uuid ? await this.audit.resolveTarget(path, uuid) : null;
 

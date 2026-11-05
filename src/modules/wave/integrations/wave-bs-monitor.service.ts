@@ -117,13 +117,16 @@ export class WaveBsMonitorService implements OnApplicationBootstrap, OnModuleDes
 
             const stored = await this.read();
             const firstLook = stored.account !== account;
+            // Первый взгляд — только по полному чтению: иначе после сбоя сообщим обо всём, что сломано давно.
+            if (firstLook && (data.errors.ws || data.errors.rentals || data.unreadable)) return;
             const before = firstLook ? {} : stored.keys;
             const { changes, keys: next } = bsWatchStep(before, seen, firstLook);
-            // Сейчас без итога («проверяет») или раздел не прочитался — прошлое сохраняем как было.
+            // Сейчас без итога («проверяет»), раздел не прочитался или точка не разобралась — прошлое сохраняем.
             for (const [key, value] of Object.entries(before))
                 if (
                     !next[key] &&
                     (present.has(key) ||
+                        data.unreadable > 0 ||
                         (key.startsWith('ws:') && data.errors.ws) ||
                         (key.startsWith('rental:') && data.errors.rentals))
                 )

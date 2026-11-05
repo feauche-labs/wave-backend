@@ -64,6 +64,32 @@ export class WaveAuditService implements OnApplicationBootstrap, OnModuleDestroy
         return name;
     }
 
+    /**
+     * Повтор, а не новое действие: запуск проверки BS Checker, которая уже запускалась, или отправка изменения
+     * выходов, которое уже отправлялось («Получить результат» тем же номером). Такие в журнал не пишем.
+     */
+    public async isRepeat(path: string, uuid: string): Promise<boolean> {
+        try {
+            if (/^\/api\/wave\/integrations\/bschecker\/runs\/[^/]+\/execute$/.test(path)) {
+                const run = await this.prisma.waveBsRun.findUnique({
+                    where: { id: uuid },
+                    select: { status: true },
+                });
+                return !!run && run.status !== 'ready';
+            }
+            if (/^\/api\/wave\/integrations\/bschecker\/changes\/[^/]+\/execute$/.test(path)) {
+                const change = await this.prisma.waveBsChange.findUnique({
+                    where: { id: uuid },
+                    select: { status: true },
+                });
+                return !!change && change.status !== 'prepared';
+            }
+        } catch {
+            return false;
+        }
+        return false;
+    }
+
     /** Понятное имя объекта по пути запроса: пользователь, нода, хост — пока он ещё есть в базе. */
     public async resolveTarget(path: string, uuid: string): Promise<null | string> {
         try {

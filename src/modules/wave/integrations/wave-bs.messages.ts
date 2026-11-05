@@ -42,12 +42,18 @@ export function bsBridgesMessage(changes: IBsBridgeChange[], up: boolean): strin
             ),
         ].join('\n'),
     );
+    // У аренды нет «Настроек подключения» — для неё свой совет.
     const advice = up
         ? null
-        : tl(
-              'Clients of these bridges go to the other servers; with no working server they cannot connect. Usually the node port is closed to the bridge addresses — the commands are in «Connection settings» of the point.',
-              'Клиенты этих мостов уходят на остальные серверы, а без рабочих — не подключатся. Обычно порт ноды закрыт для адресов моста — команды в «Настройках подключения» точки.',
-          );
+        : changes.some((change) => change.kind === 'ws')
+          ? tl(
+                'Clients of these bridges go to the other servers; with no working server they cannot connect. Usually the node port is closed to the bridge addresses — the commands are in «Connection settings» of the point.',
+                'Клиенты этих мостов уходят на остальные серверы, а без рабочих — не подключатся. Обычно порт ноды закрыт для адресов моста — команды в «Настройках подключения» точки.',
+            )
+          : tl(
+                'Clients of these rentals go to the backup exit; with no working exit they cannot connect. Whether the node port is reachable from the point — «Check from the point» on the BS Checker page.',
+                'Клиенты этих аренд уходят на резервный выход, а без рабочих — не подключатся. Доступен ли порт ноды с точки — «Проверить с точки» на странице BS Checker.',
+            );
     return [
         `${up ? '🟢' : '🔴'} <b>${esc(title)}</b>`,
         '',

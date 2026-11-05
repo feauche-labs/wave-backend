@@ -40,6 +40,8 @@ const PREVIEW_MS = 10 * 60_000;
 const CATALOG_MS = 60_000;
 const KEEP_DAYS = 180;
 const DAY_MS = 86_400_000;
+/** Повтор неизвестного итога — только первые 20 часов: сервис помнит ответ на ключ повтора сутки. */
+export const REPEAT_MS = 20 * 3_600_000;
 
 /** Статусы проверки: ready — рассчитана; running — ушла; done / failed — готово; uncertain — итог неизвестен. */
 export type TBsRunStatus = 'done' | 'failed' | 'ready' | 'running' | 'uncertain';
@@ -403,6 +405,14 @@ export class WaveBsService {
                 ),
             );
         if (row.status === 'done' || row.status === 'failed') return this.view(row);
+        // Сервис помнит ответ на ключ повтора сутки: позже повтор стал бы новой платной проверкой.
+        if (row.status !== 'ready' && Date.now() - row.createdAt.getTime() > REPEAT_MS)
+            throw new BadRequestException(
+                tl(
+                    'BS Checker keeps the answer to a request for 24 hours — it can no longer be received again. Look at the balance and the history in the BS Checker cabinet; to check again, count a new price.',
+                    'BS Checker хранит ответ на запрос сутки — получить его повторно уже нельзя. Посмотрите баланс и историю в кабинете BS Checker; чтобы проверить снова, рассчитайте новую цену.',
+                ),
+            );
         const body = row.body as unknown as IBsProbeBody;
         if (row.status === 'ready') {
             if (row.expiresAt.getTime() < Date.now())

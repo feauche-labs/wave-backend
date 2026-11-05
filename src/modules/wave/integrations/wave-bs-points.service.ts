@@ -22,6 +22,7 @@ import {
     IBsWsVerify,
     rentalProblem,
     sameExits,
+    swapExitHost,
     TBsRental,
     TBsRentalTarget,
     TBsWs,
@@ -31,7 +32,7 @@ import {
     wsProblem,
     wsVerifyOf,
 } from './wave-bs.logic';
-import { WaveBsService } from './wave-bs.service';
+import { REPEAT_MS, WaveBsService } from './wave-bs.service';
 import { errorText } from './wave-dns.service';
 import { IWaveIntegrationSession } from './wave-integrations.types';
 
@@ -77,6 +78,49 @@ const unreadableText = (what: TBsPointKind) =>
               'The format of the BS Checker rental point has changed — the panel could not read it.',
               'Формат точки аренды BS Checker изменился — панель не смогла её прочитать.',
           );
+
+/** Точка больше не работает (истекла, удалена, освобождена) — её выходы при переключении не меняем. */
+const GONE = new Set(['expired', 'gone', 'released']);
+
+/** Пока изменение отправляется (сервис отвечает до 110 с), второй запрос его не трогает — ждёт итога. */
+const IN_FLIGHT_MS = 3 * 60_000;
+
+const inFlight = (): IBsChangeResult => ({
+    status: 'uncertain',
+    changed: null,
+    applied: null,
+    version: null,
+    warnings: [
+        tl(
+            'The change is being sent right now — the result will appear in a minute.',
+            'Изменение отправляется прямо сейчас — итог появится через минуту.',
+        ),
+    ],
+});
+
+const uncertainResult = (): IBsChangeResult => ({
+    status: 'uncertain',
+    changed: null,
+    applied: null,
+    version: null,
+    warnings: [
+        tl(
+            'No answer received. A repeat first looks at the point and uses the same change key — there will be no second change; the applied state is shown on the point card.',
+            'Ответ не получен. Повтор сначала посмотрит саму точку и уйдёт с тем же ключом изменения — второго изменения не будет; применилось ли, видно в карточке точки.',
+        ),
+    ],
+});
+
+/** Текст закрытого изменения: почему сервис отказал (или почему повтор не отправлен). */
+const failedText = (result: unknown) => {
+    const error = asObject(result).error;
+    return typeof error === 'string' && error
+        ? error
+        : tl(
+              'The service refused this change. Prepare it again.',
+              'Сервис отклонил это изменение. Подготовьте его заново.',
+          );
+};
 
 @Injectable()
 export class WaveBsPointsService {
@@ -211,10 +255,17 @@ export class WaveBsPointsService {
     }
 
     /**
-     * Отправить подготовленное изменение. Отправленное — вернуть тот же итог (без второй записи в историю);
-     * неизвестный итог — повтор тем же ключом. Окончательный отказ сервиса — изменение закрыто, подготовьте заново.
+     * Отправить подготовленное изменение. Отправленное — вернуть тот же итог (без второй записи в историю).
+     * Неизвестный итог — сначала смотрим саму точку: выходы уже новые — изменение дошло; прежние — повтор тем же
+     * ключом; другие (поменяли из кабинета или переключением ноды) — повтор не отправляем. Окончательный отказ
+     * сервиса — изменение закрыто, подготовьте заново. Одно изменение — один запрос: второй (двойной клик, другая
+     * вкладка) ждёт итога первого. resend: false — только посмотреть точку, без повторной отправки.
      */
-    public async execute(changeId: string, actor: null | string): Promise<IBsChangeResult> {
+    public async execute(
+        changeId: string,
+        actor: null | string,
+        options: { resend?: boolean } = {},
+    ): Promise<IBsChangeResult> {
         const change = await this.prisma.waveBsChange.findUnique({ where: { id: changeId } });
         if (!change)
             throw new BadRequestException(
@@ -229,14 +280,12 @@ export class WaveBsPointsService {
                 ),
             );
         if (change.status === 'submitted') return change.result as unknown as IBsChangeResult;
-        if (change.status === 'failed')
-            throw new BadRequestException(
-                tl(
-                    'The service refused this change. Prepare it again.',
-                    'Сервис отклонил это изменение. Подготовьте его заново.',
-                ),
-            );
+        if (change.status === 'failed') throw new BadRequestException(failedText(change.result));
+        const busySince = Date.now() - IN_FLIGHT_MS;
+        if (change.status === 'started' && change.updatedAt.getTime() > busySince)
+            return inFlight();
         const kind = change.kind as TBsPointKind;
+        const current = await this.currentExits(session, kind, change.pointId);
         if (change.status === 'prepared') {
             if (change.expiresAt.getTime() < Date.now())
                 throw new BadRequestException(
@@ -246,10 +295,6 @@ export class WaveBsPointsService {
                     ),
                 );
             // Выходы меняли из кабинета BS Checker или другой вкладкой — их изменение не затираем.
-            const current =
-                kind === 'rental'
-                    ? (await this.readRental(session, change.pointId)).targets
-                    : wsInputOf(await this.readWs(session, change.pointId));
             if (!sameExits(current, change.before as never))
                 throw new BadRequestException(
                     tl(
@@ -257,30 +302,59 @@ export class WaveBsPointsService {
                         'Выходы точки уже изменились. Обновите точку и подготовьте изменение заново.',
                     ),
                 );
-        }
-        const started = await this.prisma.waveBsChange.updateMany({
-            where: { id: changeId, status: { in: ['prepared', 'uncertain', 'started'] } },
+        } else if (sameExits(current, change.after as never)) {
+            // Ответа не было, но в точке уже новый список — изменение дошло, повтор не нужен.
+            return this.finish(session, change, [change.status], actor, {
+                status: 'submitted',
+                changed: true,
+                applied: null,
+                version: null,
+                warnings: [
+                    tl(
+                        'The point already has the new list — the change went through.',
+                        'В точке уже новый список — изменение дошло.',
+                    ),
+                ],
+            });
+        } else if (
+            !sameExits(current, change.before as never) ||
+            Date.now() - change.createdAt.getTime() > REPEAT_MS
+        ) {
+            // Список с тех пор поменяли (или прошли сутки — сервис забыл ключ): старый повтор затёр бы свежие правки.
+            const text = tl(
+                'The exits of the point have changed since then — the repeat was not sent. Refresh the point and prepare the change again.',
+                'Выходы точки с тех пор изменились — повтор не отправлен. Обновите точку и подготовьте изменение заново.',
+            );
+            await this.prisma.waveBsChange.updateMany({
+                where: { id: changeId, status: change.status },
+                data: { status: 'failed', result: { error: text } as never },
+            });
+            throw new BadRequestException(text);
+        } else if (options.resend === false) return uncertainResult();
+        const claimed = await this.prisma.waveBsChange.updateMany({
+            where: {
+                id: changeId,
+                OR: [
+                    { status: { in: ['prepared', 'uncertain'] } },
+                    { status: 'started', updatedAt: { lt: new Date(busySince) } },
+                ],
+            },
             data: { status: 'started' },
         });
-        if (!started.count)
-            return (
-                ((await this.prisma.waveBsChange.findUnique({ where: { id: changeId } }))
-                    ?.result as unknown as IBsChangeResult) ?? {
-                    status: 'uncertain',
-                    changed: null,
-                    applied: null,
-                    version: null,
-                    warnings: [],
-                }
-            );
-        const diff = exitsDiff(change.before as never, change.after as never);
+        if (!claimed.count) return this.stored(changeId);
         try {
+            // Сервис сам проверяет новые адреса до 35 секунд — ждём дольше, чем обычный запрос.
             const response =
                 kind === 'rental'
                     ? await this.bs.call(
                           session,
                           `/rentals/${encodeURIComponent(change.pointId)}/targets`,
-                          { body: { targets: change.after }, key: changeId, method: 'PUT' },
+                          {
+                              body: { targets: change.after },
+                              key: changeId,
+                              long: true,
+                              method: 'PUT',
+                          },
                       )
                     : await this.bs.call(
                           session,
@@ -294,11 +368,12 @@ export class WaveBsPointsService {
                                       : {}),
                               },
                               key: changeId,
+                              long: true,
                               method: 'PUT',
                           },
                       );
             const apply = asObject(response.apply);
-            const result: IBsChangeResult = {
+            return await this.finish(session, change, ['started'], actor, {
                 status: 'submitted',
                 changed: typeof response.changed === 'boolean' ? response.changed : null,
                 applied: typeof response.applied === 'boolean' ? response.applied : null,
@@ -313,66 +388,93 @@ export class WaveBsPointsService {
                         ? [response.issue]
                         : []),
                 ],
-            };
-            await this.prisma.waveBsChange.update({
-                where: { id: changeId },
-                data: {
-                    status: 'submitted',
-                    result: result as never,
-                    actor: actor ?? change.actor,
-                },
             });
-            await this.event(
-                session,
-                kind,
-                change.pointId,
-                'changed',
-                { ...diff, changeId },
-                actor,
-            );
-            return result;
         } catch (error) {
             if (error instanceof WaveBsError && !error.uncertain) {
-                await this.prisma.waveBsChange.update({
-                    where: { id: changeId },
+                const closed = await this.prisma.waveBsChange.updateMany({
+                    where: { id: changeId, status: 'started' },
                     data: { status: 'failed', result: { error: error.text } as never },
                 });
-                await this.event(
-                    session,
-                    kind,
-                    change.pointId,
-                    'change_failed',
-                    { ...diff, error: error.text },
-                    actor,
-                );
+                if (closed.count)
+                    await this.event(
+                        session,
+                        kind,
+                        change.pointId,
+                        'change_failed',
+                        {
+                            ...exitsDiff(change.before as never, change.after as never),
+                            error: error.text,
+                        },
+                        actor,
+                    );
                 throw new BadRequestException(error.text);
             }
             if (error instanceof HttpException && !(error instanceof WaveBsError)) {
                 // «Подключение изменилось» и т. п. — запрос не уходил: изменение можно отправить снова.
-                await this.prisma.waveBsChange.update({
-                    where: { id: changeId },
-                    data: { status: change.status === 'uncertain' ? 'uncertain' : 'prepared' },
+                await this.prisma.waveBsChange.updateMany({
+                    where: { id: changeId, status: 'started' },
+                    data: { status: change.status === 'prepared' ? 'prepared' : 'uncertain' },
                 });
                 throw error;
             }
-            const result: IBsChangeResult = {
-                status: 'uncertain',
-                changed: null,
-                applied: null,
-                version: null,
-                warnings: [
-                    tl(
-                        'No answer received. A repeat uses the same change key — there will be no second change; the applied state is shown on the point card.',
-                        'Ответ не получен. Повтор уйдёт с тем же ключом изменения — второго изменения не будет; применилось ли, видно в карточке точки.',
-                    ),
-                ],
-            };
-            await this.prisma.waveBsChange.update({
-                where: { id: changeId },
+            const result = uncertainResult();
+            await this.prisma.waveBsChange.updateMany({
+                where: { id: changeId, status: 'started' },
                 data: { status: 'uncertain', result: result as never },
             });
             return result;
         }
+    }
+
+    /** Изменение дошло: итог в запись (если её не закрыл другой запрос) и одна строка в историю точки. */
+    private async finish(
+        session: IWaveIntegrationSession,
+        change: {
+            actor: null | string;
+            after: unknown;
+            before: unknown;
+            id: string;
+            kind: string;
+            pointId: string;
+        },
+        from: string[],
+        actor: null | string,
+        result: IBsChangeResult,
+    ): Promise<IBsChangeResult> {
+        const done = await this.prisma.waveBsChange.updateMany({
+            where: { id: change.id, status: { in: from } },
+            data: { status: 'submitted', result: result as never, actor: actor ?? change.actor },
+        });
+        if (!done.count) return this.stored(change.id);
+        await this.event(
+            session,
+            change.kind as TBsPointKind,
+            change.pointId,
+            'changed',
+            { ...exitsDiff(change.before as never, change.after as never), changeId: change.id },
+            actor,
+        );
+        return result;
+    }
+
+    /** Итог изменения из записи — его закрыл другой запрос или он ещё отправляется. */
+    private async stored(changeId: string): Promise<IBsChangeResult> {
+        const row = await this.prisma.waveBsChange.findUnique({ where: { id: changeId } });
+        if (row?.status === 'submitted' && row.result)
+            return row.result as unknown as IBsChangeResult;
+        if (row?.status === 'failed') throw new BadRequestException(failedText(row.result));
+        return inFlight();
+    }
+
+    /** Выходы точки сейчас — в виде ввода, для сверки «было» и «станет». */
+    private async currentExits(
+        session: IWaveIntegrationSession,
+        kind: TBsPointKind,
+        pointId: string,
+    ): Promise<(IBsWsExitInput | TBsRentalTarget)[]> {
+        return kind === 'rental'
+            ? (await this.readRental(session, pointId)).targets
+            : wsInputOf(await this.readWs(session, pointId));
     }
 
     // ── Переключение ноды на резервный IP ───────────────────────────────────────────
@@ -383,32 +485,51 @@ export class WaveBsPointsService {
 
     /**
      * Точки, у которых выход ведёт на этот IP (буквально, не доменом: домен поменяет шаг DNS). Не подключено —
-     * пусто; не прочитались — пусто и причина (переключение всё равно идёт, мосты останутся на старом адресе).
+     * пусто. Разделы читаются по отдельности: сбой аренды не прячет точки WebSocket и наоборот; что не прочиталось —
+     * в пояснении (переключение всё равно идёт, такие мосты останутся на старом адресе). Истёкшие и освобождённые
+     * точки не трогаем — изменение у них не пройдёт.
      */
     public async on(address: string): Promise<{ items: IBsSwitchItem[]; note: null | string }> {
         if (!(await this.bs.connected())) return { items: [], note: null };
+        let session: IWaveIntegrationSession;
         try {
-            const session = await this.bs.session();
-            const [rentals, ws] = await Promise.all([
-                this.bs.call(session, '/rentals'),
-                this.bs.call(session, '/ws'),
-            ]);
-            const target = exitKey({ host: address, port: 0 });
-            const hits = (rows: { host: string; port: number }[]) =>
-                rows
-                    .filter((row) => exitKey({ host: row.host, port: 0 }) === target)
-                    .map((row) => row.port);
-            const items: IBsSwitchItem[] = [];
-            for (const raw of Array.isArray(ws.ws) ? ws.ws : []) {
+            session = await this.bs.session();
+        } catch (error) {
+            return { items: [], note: errorText(error) };
+        }
+        const [rentals, ws] = await Promise.allSettled([
+            this.bs.call(session, '/rentals'),
+            this.bs.call(session, '/ws'),
+        ]);
+        const target = exitKey({ host: address, port: 0 });
+        const hits = (rows: { host: string; port: number }[]) =>
+            rows
+                .filter((row) => exitKey({ host: row.host, port: 0 }) === target)
+                .map((row) => row.port);
+        const items: IBsSwitchItem[] = [];
+        const notes: string[] = [];
+        let unreadable = 0;
+        if (ws.status === 'fulfilled') {
+            for (const raw of Array.isArray(ws.value.ws) ? ws.value.ws : []) {
                 const point = bsWsSchema.safeParse(raw);
-                if (!point.success) continue;
+                if (!point.success) {
+                    unreadable++;
+                    continue;
+                }
+                if (GONE.has(point.data.state)) continue;
                 const ports = hits(point.data.exits);
                 if (ports.length)
                     items.push({ kind: 'ws', id: point.data.id, name: point.data.name, ports });
             }
-            for (const raw of Array.isArray(rentals.rentals) ? rentals.rentals : []) {
+        } else notes.push(`${tl('WebSocket points', 'Точки WebSocket')}: ${errorText(ws.reason)}`);
+        if (rentals.status === 'fulfilled') {
+            for (const raw of Array.isArray(rentals.value.rentals) ? rentals.value.rentals : []) {
                 const rental = bsRentalSchema.safeParse(raw);
-                if (!rental.success) continue;
+                if (!rental.success) {
+                    unreadable++;
+                    continue;
+                }
+                if (GONE.has(rental.data.status)) continue;
                 const ports = hits(rental.data.targets);
                 if (ports.length)
                     items.push({
@@ -418,15 +539,22 @@ export class WaveBsPointsService {
                         ports,
                     });
             }
-            return { items, note: null };
-        } catch (error) {
-            return { items: [], note: errorText(error) };
-        }
+        } else notes.push(`${tl('Rentals', 'Аренда')}: ${errorText(rentals.reason)}`);
+        if (unreadable)
+            notes.push(
+                tl(
+                    `Points the panel could not read: ${unreadable} — their exits were not checked.`,
+                    `Не прочитались точки: ${unreadable} — их выходы не проверены.`,
+                ),
+            );
+        return { items, note: notes.length ? notes.join(' ') : null };
     }
 
     /**
      * Заменить старый адрес новым в выходах точки — тем же путём, что и правка из окна: «было → станет», ключ
-     * повтора, сверка чужих правок, запись в историю точки. Порт, вес и роль выхода не меняются.
+     * повтора, сверка чужих правок, запись в историю точки. Порт, вес и роль выхода не меняются; выход, который уже
+     * есть с новым адресом, сливается с заменённым. Старого адреса в точке уже нет — менять нечего. Ответа не было —
+     * смотрим саму точку (без повторной отправки: переключение не ждёт ещё две минуты).
      */
     public async replaceAddress(
         item: IBsSwitchItem,
@@ -434,28 +562,22 @@ export class WaveBsPointsService {
         to: string,
         actor: null | string,
     ): Promise<{ error: null | string; ok: boolean }> {
-        const target = exitKey({ host: from, port: 0 });
-        const swap = <T extends { host: string }>(rows: T[]): T[] =>
-            rows.map((row) =>
-                exitKey({ host: row.host, port: 0 }) === target ? { ...row, host: to } : row,
-            );
         try {
             const session = await this.bs.session();
-            const prepared =
+            const current = await this.currentExits(session, item.kind, item.id);
+            const next = swapExitHost(current, from, to);
+            if (sameExits(current, next)) return { ok: true, error: null };
+            const prepared = await this.prepare(
+                item.kind,
+                item.id,
                 item.kind === 'ws'
-                    ? await this.prepare(
-                          'ws',
-                          item.id,
-                          { exits: swap(wsInputOf(await this.readWs(session, item.id))) },
-                          actor,
-                      )
-                    : await this.prepare(
-                          'rental',
-                          item.id,
-                          { targets: swap((await this.readRental(session, item.id)).targets) },
-                          actor,
-                      );
-            const result = await this.execute(prepared.id, actor);
+                    ? { exits: next as IBsWsExitInput[] }
+                    : { targets: next as TBsRentalTarget[] },
+                actor,
+            );
+            let result = await this.execute(prepared.id, actor);
+            if (result.status !== 'submitted')
+                result = await this.execute(prepared.id, actor, { resend: false });
             return result.status === 'submitted'
                 ? { ok: true, error: null }
                 : {
@@ -613,6 +735,9 @@ export class WaveBsPointsService {
                 case 'verified': {
                     const failing = list(data.failing);
                     const total = Number(data.total) || 0;
+                    const working = Number.isFinite(Number(data.working))
+                        ? Number(data.working)
+                        : total;
                     return failing.length
                         ? {
                               ...base,
@@ -633,9 +758,16 @@ export class WaveBsPointsService {
                               ...base,
                               tone: 'ok',
                               title: tl('The point checked the servers', 'Точка проверила серверы'),
-                              detail: total
-                                  ? tl(`all ${total} work`, `все ${total} работают`)
-                                  : null,
+                              detail: !total
+                                  ? null
+                                  : working < total
+                                    ? tl(
+                                          `${working} of ${total} work, the rest are in reserve`,
+                                          `работают ${working} из ${total}, остальные в резерве`,
+                                      )
+                                    : total === 1
+                                      ? tl('the server works', 'сервер работает')
+                                      : tl(`all ${total} work`, `все ${total} работают`),
                           };
                 }
                 case 'exit_down':

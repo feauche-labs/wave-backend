@@ -483,19 +483,22 @@ export class WaveNodeReserveService {
             }
 
             // Мосты BS Checker: выходы со старым IP — на новый (тот же порт, вес и роль). Адрес ноды не сменился —
-            // не трогаем: мост останется на рабочем адресе.
-            for (const [index, item] of bridges.entries()) {
-                const step = bsSteps[index];
-                if (!step) continue;
-                if (normalizeIp(seen?.address ?? '') !== to) {
-                    step.ok = false;
-                    step.error = 'node_not_updated';
-                    continue;
-                }
-                const result = await this.bridges.replaceAddress(item, from, to, actor.user);
-                step.ok = result.ok;
-                step.error = result.error;
-            }
+            // не трогаем: мост останется на рабочем адресе. Точки разные — меняем разом: медленный ответ сервиса по
+            // одной точке не задерживает остальные и сообщение о переключении.
+            await Promise.all(
+                bridges.map(async (item, index) => {
+                    const step = bsSteps[index];
+                    if (!step) return;
+                    if (normalizeIp(seen?.address ?? '') !== to) {
+                        step.ok = false;
+                        step.error = 'node_not_updated';
+                        return;
+                    }
+                    const result = await this.bridges.replaceAddress(item, from, to, actor.user);
+                    step.ok = result.ok;
+                    step.error = result.error;
+                }),
+            );
 
             const at = new Date().toISOString();
             await this.update(uuid, (stored) => {
