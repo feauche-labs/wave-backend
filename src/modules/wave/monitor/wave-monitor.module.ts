@@ -2,7 +2,7 @@ import { Module } from '@nestjs/common';
 import { CqrsModule } from '@nestjs/cqrs';
 
 import { WaveNodeFoldersService } from '../folders/wave-node-folders.service';
-import { WAVE_DNS_PROVIDERS } from '../integrations/wave-integrations.module';
+import { WAVE_SWITCH_PROVIDERS } from '../integrations/wave-integrations.module';
 import { WaveCheckHost } from '../nodes/wave-check-host';
 import { WaveNodeChecksService } from '../nodes/wave-node-checks.service';
 import { WaveNodeReserveService } from '../nodes/wave-node-reserve.service';
@@ -48,7 +48,7 @@ export class WaveIncidentsModule {}
         WaveBlockingService,
         WaveReserveTraceService,
         WaveReserveAutoService,
-        ...WAVE_DNS_PROVIDERS,
+        ...WAVE_SWITCH_PROVIDERS,
     ],
 })
 export class WaveMonitorModule {}

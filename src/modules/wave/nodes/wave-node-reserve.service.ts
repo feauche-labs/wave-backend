@@ -16,6 +16,7 @@ import { TNodeIps } from '@libs/contracts/models/node-ips.schema';
 import { HostsService } from '@modules/hosts/hosts.service';
 import { NodesService } from '@modules/nodes/nodes.service';
 
+import { IBsSwitchItem, WaveBsPointsService } from '../integrations/wave-bs-points.service';
 import { IWaveDnsRecord } from '../integrations/wave-dns.logic';
 import { errorText, WaveDnsService } from '../integrations/wave-dns.service';
 import { publicIp, TWaveTcpVerdict } from './wave-check-host';
@@ -99,13 +100,15 @@ export interface IWaveReserveView {
 export interface IWaveSwitchStep {
     detail: string;
     error: null | string;
-    kind: 'dns' | 'host' | 'node';
+    kind: 'bs' | 'dns' | 'host' | 'node';
     ok: boolean | null;
     title: string;
 }
 
 export interface IWaveSwitchPlan {
     blocked: null | string;
+    /** Мосты BS Checker: подключён ли сервис и почему точки могли не прочитаться. */
+    bs: { connected: boolean; note: null | string };
     /** DNS: подключён ли сервис записей и почему записи могли не прочитаться. */
     dns: { connected: boolean; note: null | string };
     from: string;
@@ -128,6 +131,8 @@ export interface IWaveFailover {
 }
 
 export interface IWaveSwitchTrace {
+    bsChanged: number;
+    bsFailed: number;
     by: 'auto' | 'manual';
     dnsChanged: number;
     dnsFailed: number;
@@ -152,6 +157,7 @@ export class WaveNodeReserveService {
         private readonly moduleRef: ModuleRef,
         private readonly checks: WaveNodeChecksService,
         private readonly dns: WaveDnsService,
+        private readonly bridges: WaveBsPointsService,
     ) {}
 
     public onSwitched(listener: (trace: IWaveSwitchTrace) => Promise<void> | void): void {
@@ -301,11 +307,11 @@ export class WaveNodeReserveService {
         return (await this.planWithRecords(uuid, rawTo)).plan;
     }
 
-    /** План и DNS-записи со старым IP, которые поменяются вместе с нодой. */
+    /** План, DNS-записи и мосты BS Checker со старым IP, которые поменяются вместе с нодой. */
     private async planWithRecords(
         uuid: string,
         rawTo: string,
-    ): Promise<{ plan: IWaveSwitchPlan; records: IWaveDnsRecord[] }> {
+    ): Promise<{ bridges: IBsSwitchItem[]; plan: IWaveSwitchPlan; records: IWaveDnsRecord[] }> {
         const to = normalizeIp(rawTo);
         const node = await this.node(uuid);
         const from = node.address;
@@ -315,18 +321,23 @@ export class WaveNodeReserveService {
                 : !this.reserveIps(node.ips).includes(to)
                   ? 'not_reserve'
                   : null;
-        const [hosts, dns, connected] = await Promise.all([
+        const [hosts, dns, connected, bridges, bsConnected] = await Promise.all([
             this.hostsOn(from),
             blocked
                 ? Promise.resolve({ records: [] as IWaveDnsRecord[], note: null })
                 : this.dns.recordsOn(from),
             this.dns.anyConnected(),
+            blocked
+                ? Promise.resolve({ items: [] as IBsSwitchItem[], note: null })
+                : this.bridges.on(from),
+            this.bridges.connected(),
         ]);
         const plan: IWaveSwitchPlan = {
             from,
             to,
             blocked,
             dns: { connected, note: dns.note },
+            bs: { connected: bsConnected, note: bridges.note },
             steps: [
                 {
                     kind: 'node',
@@ -349,9 +360,16 @@ export class WaveNodeReserveService {
                     ok: null,
                     error: null,
                 })),
+                ...bridges.items.map((item) => ({
+                    kind: 'bs' as const,
+                    title: item.name,
+                    detail: item.ports.map((port) => `${from}:${port} → ${to}:${port}`).join(', '),
+                    ok: null,
+                    error: null,
+                })),
             ],
         };
-        return { plan, records: dns.records };
+        return { plan, records: dns.records, bridges: bridges.items };
     }
 
     /**
@@ -367,7 +385,7 @@ export class WaveNodeReserveService {
         if (this.switching.has(uuid)) throw new ConflictException('switch_in_progress');
         this.switching.add(uuid);
         try {
-            const { plan, records } = await this.planWithRecords(uuid, rawTo);
+            const { plan, records, bridges } = await this.planWithRecords(uuid, rawTo);
             if (plan.blocked) throw new BadRequestException(plan.blocked);
             const node = await this.node(uuid);
             const { from, to } = plan;
@@ -386,6 +404,7 @@ export class WaveNodeReserveService {
             const [nodeStep, ...rest] = plan.steps;
             const hostSteps = rest.filter((step) => step.kind === 'host');
             const dnsSteps = rest.filter((step) => step.kind === 'dns');
+            const bsSteps = rest.filter((step) => step.kind === 'bs');
             const nodes = this.moduleRef.get(NodesService, { strict: false });
             const ips: TNodeIps = [
                 ...node.ips.filter(
@@ -463,6 +482,21 @@ export class WaveNodeReserveService {
                 }
             }
 
+            // Мосты BS Checker: выходы со старым IP — на новый (тот же порт, вес и роль). Адрес ноды не сменился —
+            // не трогаем: мост останется на рабочем адресе.
+            for (const [index, item] of bridges.entries()) {
+                const step = bsSteps[index];
+                if (!step) continue;
+                if (normalizeIp(seen?.address ?? '') !== to) {
+                    step.ok = false;
+                    step.error = 'node_not_updated';
+                    continue;
+                }
+                const result = await this.bridges.replaceAddress(item, from, to, actor.user);
+                step.ok = result.ok;
+                step.error = result.error;
+            }
+
             const at = new Date().toISOString();
             await this.update(uuid, (stored) => {
                 delete stored.wasPrimary[to];
@@ -480,6 +514,8 @@ export class WaveNodeReserveService {
                 hostsFailed: hostSteps.filter((step) => step.ok === false).length,
                 dnsChanged: dnsSteps.filter((step) => step.ok).length,
                 dnsFailed: dnsSteps.filter((step) => step.ok === false).length,
+                bsChanged: bsSteps.filter((step) => step.ok).length,
+                bsFailed: bsSteps.filter((step) => step.ok === false).length,
             };
             for (const listener of this.listeners) {
                 try {

@@ -12,6 +12,8 @@ import { IWaveIncidentTelegram } from './wave-incidents.service';
 export type TWaveTelegramEvent =
     | 'wave.billing_overdue'
     | 'wave.billing_soon'
+    | 'wave.bs_down'
+    | 'wave.bs_up'
     | 'wave.channel_high'
     | 'wave.cpu_high'
     | 'wave.dns_auto'

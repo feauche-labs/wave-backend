@@ -91,6 +91,15 @@ export class WaveIntegrationsService {
             throw new BadRequestException(
                 tl('Fill in the connection details.', 'Заполните данные подключения.'),
             );
+        // Ключ уходит в заголовке запроса: русские буквы и пробелы там невозможны — запрос не ушёл бы вовсе, а окно
+        // сказало бы «сервис не ответил». Говорим прямо, что вставлено не то.
+        if (provider !== 'regru' && !/^[\x21-\x7E]+$/.test(credentials.apiKey ?? ''))
+            throw new BadRequestException(
+                tl(
+                    'This does not look like a key: a key has only Latin letters, digits and signs, without spaces. Copy it again in full.',
+                    'Это не похоже на ключ: в ключе только латинские буквы, цифры и знаки, без пробелов и русских букв. Скопируйте его заново целиком.',
+                ),
+            );
         const status = await this.probe(provider, credentials);
         const value: IStored = {
             credentials: { enc: encryptWaveSecret(JSON.stringify(credentials), appSecret()) },
@@ -384,7 +393,7 @@ const regBody = (credentials: IWaveIntegrationCredentials, params: Record<string
     });
 
 /** Тело ответа не больше 2 МБ — чужой сервис не забьёт память панели. */
-async function readLimited(response: Response): Promise<string> {
+export async function readLimited(response: Response): Promise<string> {
     if (!response.body) return '';
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];

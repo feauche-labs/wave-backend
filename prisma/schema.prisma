@@ -824,6 +824,93 @@ model WaveDpiCheck {
   @@map("wave_dpi_checks")
 }
 
+/// Wave: проверки BS Checker, запущенные из панели. Расчёт цены без запуска живёт час, проверки — 180 дней.
+model WaveBsRun {
+  /// Номер расчёта — он же ключ повтора платного запуска: повтор не спишет кредиты второй раз.
+  id          String    @id @db.Uuid
+  /// Чей ключ BS Checker (начало отпечатка): после смены аккаунта чужие проверки не показываются.
+  account     String
+  nodeUuid    String?   @map("node_uuid") @db.Uuid
+  nodeName    String?   @map("node_name")
+  /// Цель «адрес:порт».
+  target      String
+  sniHost     String?   @map("sni_host")
+  /// Точки проверки (op_key) — как ушли в сервис.
+  operators   Json      @default("[]")
+  /// Тело платного запроса: повтор уходит тем же телом.
+  body        Json
+  /// Цена по расчёту, Cred.
+  estimated   Int
+  /// ready → running → done | uncertain | failed
+  status      String
+  cost        Int?
+  refunded    Int?
+  skipped     Int       @default(0)
+  /// Итог по точкам: оператор, округ, белый список, TCP, ICMP, SNI, задержка.
+  rows        Json      @default("[]")
+  error       String?
+  expiresAt   DateTime  @map("expires_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  completedAt DateTime? @map("completed_at")
+  updatedAt   DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@index([account, createdAt])
+  @@index([status, updatedAt])
+  @@index([nodeUuid, createdAt])
+  @@map("wave_bs_runs")
+}
+
+/// Wave: изменения выходов точек BS Checker (аренда TCP/UDP и WebSocket): подтверждение «было → станет», повтор
+/// тем же ключом без второго изменения. 90 дней.
+model WaveBsChange {
+  /// Ключ повтора изменения у сервиса.
+  id          String   @id @db.Uuid
+  account     String
+  /// rental — аренда TCP/UDP; ws — точка WebSocket.
+  kind        String
+  pointId     String   @map("point_id")
+  pointName   String?  @map("point_name")
+  before      Json
+  after       Json
+  balancing   String?
+  healthCheck String?  @map("health_check")
+  /// prepared → started → submitted | uncertain
+  status      String
+  /// Ответ сервиса: changed, version, applied, warnings.
+  result      Json?
+  /// Последний записанный итог проверки серверов точкой (ok / fail:…): один итог — одна запись в истории.
+  verified    String?
+  /// Кто подтвердил: имя администратора; null — сама панель.
+  actor       String?
+  expiresAt   DateTime @map("expires_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@index([kind, pointId, createdAt])
+  @@index([createdAt])
+  @@map("wave_bs_changes")
+}
+
+/// Wave: история точки BS Checker — изменения выходов, итоги проверки серверов точкой, просмотр настроек
+/// подключения. Своего журнала у точек WebSocket нет — пишем сами. 90 дней.
+model WaveBsPointEvent {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  account   String
+  /// rental | ws
+  kind      String
+  pointId   String   @map("point_id")
+  /// changed | change_failed | verified | connect_viewed
+  action    String
+  data      Json     @default("{}")
+  /// Имя администратора; null — сама панель.
+  actor     String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([kind, pointId, createdAt])
+  @@index([createdAt])
+  @@map("wave_bs_point_events")
+}
+
 /// Wave: биллинг — что и когда оплачивать (серверы, аренда, домены, сертификаты, прочее). Деньги — в копейках/центах.
 /// Провайдер — из infra_providers Ремны, ноды — копия [{ uuid, name }]; связей нет нарочно: оплата и её история
 /// остаются, если провайдера или ноду удалили.

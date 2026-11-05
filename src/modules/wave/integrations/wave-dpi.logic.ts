@@ -84,12 +84,19 @@ export function dpiPoint(raw: Record<string, unknown>): IDpiPoint {
               : typeof raw.reached === 'boolean'
                 ? raw.reached
                 : null;
-    const ok = flag === true || (flag === false && certOther && (tlsOk === null || tlsOk > 0));
+    // Сертификат другого имени — норма для Reality, но открытость подтверждают только TLS-замеры: есть удачные —
+    // открывается; замеров нет — точка не в счёт (не выдумываем ни «открывается», ни «нет»).
+    const ok = flag === true || (flag === false && certOther && tlsOk !== null && tlsOk > 0);
+    const realityUnmeasured = flag === false && certOther && tlsOk === null;
     const dead =
         raw.proxy_dead === true ||
         asObject(raw.control_check).accessible === false ||
         raw.untestable === true;
-    const state: IDpiPoint['state'] = ok ? 'ok' : dead || flag === null ? 'unknown' : 'fail';
+    const state: IDpiPoint['state'] = ok
+        ? 'ok'
+        : dead || flag === null || realityUnmeasured
+          ? 'unknown'
+          : 'fail';
     const samples = toNumber(raw.samples_total);
     const throttled = toNumber(raw.samples_throttled) ?? 0;
     const code = String(raw.error_code ?? raw.status ?? '');
@@ -109,7 +116,12 @@ export function dpiPoint(raw: Record<string, unknown>): IDpiPoint {
                         'The point itself has no link — not counted',
                         'Точка сама без связи — не в счёт',
                     )
-                  : tl('No answer yet', 'Ответа ещё нет')
+                  : realityUnmeasured
+                    ? tl(
+                          'A certificate of another name (Reality), but no TLS samples — not counted',
+                          'Сертификат другого имени (Reality), но TLS-замеров нет — не в счёт',
+                      )
+                    : tl('No answer yet', 'Ответа ещё нет')
               : (failReason(code) ??
                 (raw.port_443_state === 'silent' || /curl exit 28/.test(String(raw.error ?? ''))
                     ? tl('No response', 'Нет ответа')

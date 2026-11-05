@@ -176,7 +176,7 @@ export class WaveDpiService {
             prices: extras.prices,
             probePrice: extras.probe,
             optimal: extras.optimal,
-            schedule: await this.schedule(),
+            schedule: publicSchedule(await this.schedule()),
             month: stats ? { count: stats.count, spent: stats.spent } : null,
         };
     }
@@ -288,9 +288,12 @@ export class WaveDpiService {
             },
             update: { requestId },
         });
-        // Новая проверка видна в обзоре сразу — и в плитке «За 30 дней» тоже.
+        // Новая проверка видна в обзоре сразу — и в плитке «За 30 дней» тоже (без пересчёта всего списка).
         this.cache = null;
-        this.stats = null;
+        if (this.stats && this.stats.account === accountOf(session)) {
+            this.stats.count += 1;
+            this.stats.spent = Math.round((this.stats.spent + (check.cost ?? 0)) * 10_000) / 10_000;
+        }
         if (source === 'manual')
             await this.note(node.uuid, {
                 step: 'dpi_started',
@@ -317,8 +320,16 @@ export class WaveDpiService {
             data: { status: 'cancelled', completedAt: new Date() },
         });
         this.cache = null;
-        this.stats = null;
-        return { refunded: toNumber(raw.refunded) ?? 0 };
+        const refunded = toNumber(raw.refunded) ?? 0;
+        // Отменённые в плитку «За 30 дней» не входят.
+        if (this.stats && this.stats.account === accountOf(session)) {
+            this.stats.count = Math.max(0, this.stats.count - 1);
+            this.stats.spent = Math.max(
+                0,
+                Math.round((this.stats.spent - refunded) * 10_000) / 10_000,
+            );
+        }
+        return { refunded };
     }
 
     // ── Инструменты ─────────────────────────────────────────────────────────────────
@@ -467,7 +478,7 @@ export class WaveDpiService {
         minutes: number;
         nodes: string[];
         pops: number[];
-    }): Promise<IDpiSchedule> {
+    }): Promise<Omit<IDpiSchedule, 'account'>> {
         const nodes = [...new Set(value.nodes)];
         if (value.enabled) {
             const known = await this.prisma.nodes.count({ where: { uuid: { in: nodes } } });
@@ -489,7 +500,22 @@ export class WaveDpiService {
             lastError: null,
         };
         await this.write(SCHEDULE_KEY, next);
-        return next;
+        return publicSchedule(next);
+    }
+
+    /** DPI Checker отключили — расписание останавливается сразу (и не стреляет при повторном подключении). */
+    public async stopSchedule(): Promise<void> {
+        const schedule = await this.schedule();
+        if (!schedule.enabled) return;
+        await this.write(SCHEDULE_KEY, {
+            ...schedule,
+            enabled: false,
+            nextAt: null,
+            lastError: tl(
+                'DPI Checker was disconnected — the schedule is off.',
+                'DPI Checker отключили — расписание выключено.',
+            ),
+        });
     }
 
     // ── Ключ VLESS из подписки служебного пользователя ──────────────────────────────
@@ -620,6 +646,8 @@ export class WaveDpiService {
                 continue;
             const current = await this.schedule();
             if (!current.enabled) break;
+            // Ноду убрали из расписания, пока шёл обход, — платить за неё не нужно.
+            if (!current.nodes.includes(node.uuid)) continue;
             try {
                 await this.start(
                     { nodeUuid: node.uuid, mode: 'ip', popIds: schedule.pops, location: 'russia' },
@@ -686,6 +714,9 @@ export class WaveDpiService {
         const rows = await this.prisma.waveDpiCheck.findMany({ where: { checkId: { in: ids } } });
         const own = new Map(rows.map((row) => [row.checkId, row]));
         let live = 0;
+        // Подробности готовых проверок (с сайта, из бота) — не больше 10 запросов за раз: остальные дочитаются при
+        // следующих обновлениях страницы. Иначе после перезапуска первый обзор шёл десятки секунд и упирался в лимит.
+        let fetched = 0;
         const checks: TDpiCheckView[] = [];
         for (const raw of items) {
             const id = idOf(raw);
@@ -704,7 +735,10 @@ export class WaveDpiService {
             } else if (
                 /^\d+$/.test(id) &&
                 ((running && live++ < 5) ||
-                    (!running && check.status === 'completed' && !check.results.length))
+                    (!running &&
+                        check.status === 'completed' &&
+                        !check.results.length &&
+                        (this.details.has(`${accountOf(session)}:${id}`) || fetched++ < 10)))
             ) {
                 const cached = running
                     ? undefined
@@ -1144,6 +1178,9 @@ export class WaveDpiService {
 }
 
 const accountOf = (session: IWaveIntegrationSession) => session.identity.slice(0, 16);
+
+/** Расписание для браузера — без отпечатка ключа (он нужен только серверу). */
+const publicSchedule = ({ account: _account, ...rest }: IDpiSchedule) => rest;
 
 const changedText = () =>
     tl(

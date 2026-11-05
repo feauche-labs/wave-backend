@@ -575,6 +575,8 @@ export function waveEndMessage(wave: IWaveIncident): string {
 
 /** Нода переключена на резервный IP — вручную или само. */
 export function reserveSwitchedMessage(trace: {
+    bsChanged?: number;
+    bsFailed?: number;
     by: 'auto' | 'manual';
     dnsChanged?: number;
     dnsFailed?: number;
@@ -603,6 +605,15 @@ export function reserveSwitchedMessage(trace: {
                   }`,
               )
             : null;
+    const bridges =
+        trace.bsChanged || trace.bsFailed
+            ? line(
+                  tl('BS Checker bridges', 'Мосты BS Checker'),
+                  `${tl('updated', 'обновлено')} ${trace.bsChanged ?? 0}${
+                      trace.bsFailed ? ` · ${tl('failed', 'не вышло')} ${trace.bsFailed}` : ''
+                  }`,
+              )
+            : null;
     const who =
         trace.by === 'auto'
             ? tl(
@@ -620,6 +631,7 @@ export function reserveSwitchedMessage(trace: {
         ),
         ...(hosts ? [hosts] : []),
         ...(dns ? [dns] : []),
+        ...(bridges ? [bridges] : []),
         '',
         `<i>${esc(who)}</i>`,
     ].join('\n');

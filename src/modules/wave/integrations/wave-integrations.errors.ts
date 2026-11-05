@@ -1,6 +1,7 @@
 import { HttpException } from '@nestjs/common';
 
 import { tl } from '../wave-language';
+import { bsErrorText } from './wave-bs.errors';
 import { TWaveIntegration } from './wave-integrations.types';
 
 /**
@@ -156,6 +157,9 @@ export function providerErrorText(
             `DPI Checker не выполнил запрос (код ответа ${status}).`,
         );
     }
+    // BS Checker присылает код в конверте {"error":{"code"}} — свои тексты по коду (неверный ключ, нет доступа к API).
+    if (provider === 'bschecker')
+        return bsErrorText(code ?? '', retryAfter ? { retry_after: retryAfter } : null, status);
     const name = provider ? NAME[provider] : tl('The service', 'Сервис');
     // Cloudflare на неверный или не тот ключ отвечает 400 с кодом в errors[] — это тоже «не принял токен».
     if (provider === 'cloudflare' && code && CLOUDFLARE_AUTH_CODES.has(code))

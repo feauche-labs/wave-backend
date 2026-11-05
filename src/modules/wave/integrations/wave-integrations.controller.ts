@@ -334,7 +334,10 @@ export class WaveIntegrationsController {
     @Delete(':provider')
     @HttpCode(HttpStatus.OK)
     async disconnect(@Param('provider') raw: string) {
-        await this.integrations.disconnect(providerOf(raw));
+        const provider = providerOf(raw);
+        await this.integrations.disconnect(provider);
+        // Отключили DPI Checker — расписание останавливается, как обещает окно подтверждения.
+        if (provider === 'dpi') await this.dpi.stopSchedule();
         return { response: { ok: true } };
     }
 }

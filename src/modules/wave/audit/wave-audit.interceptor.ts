@@ -184,6 +184,16 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
     },
     {
         method: 'POST',
+        path: /^\/api\/wave\/integrations\/bschecker\/runs\/[^/]+\/execute$/,
+        action: 'Started a BS Checker check',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/integrations\/bschecker\/changes\/[^/]+\/execute$/,
+        action: 'Changed the exits of a BS Checker point',
+    },
+    {
+        method: 'POST',
         path: /^\/api\/wave\/billing\/import$/,
         action: 'Imported payments from node billing',
     },
@@ -214,6 +224,11 @@ const SKIP = [
     /^\/api\/wave\/integrations\/dpi\/estimate$/,
     /^\/api\/wave\/integrations\/dpi\/tools\/noisy$/,
     /^\/api\/wave\/integrations\/[^/]+\/refresh$/,
+    // BS Checker: расчёт цены, подготовка изменения (сервису ничего не пишется), проверки — ничего не меняют.
+    /^\/api\/wave\/integrations\/bschecker\/preview$/,
+    /^\/api\/wave\/integrations\/bschecker\/(rentals|ws)\/[^/]+\/changes$/,
+    /^\/api\/wave\/integrations\/bschecker\/ws\/[^/]+\/verify$/,
+    /^\/api\/wave\/integrations\/bschecker\/rentals\/[^/]+\/check$/,
 ];
 
 /**

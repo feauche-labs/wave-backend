@@ -79,6 +79,24 @@ export class WaveAuditService implements OnApplicationBootstrap, OnModuleDestroy
                     )?.username ?? null
                 );
             }
+            // BS Checker: запуск — цель и нода, изменение выходов — имя точки (вместо номера).
+            if (path.startsWith('/api/wave/integrations/bschecker/runs/')) {
+                const run = await this.prisma.waveBsRun.findUnique({
+                    where: { id: uuid },
+                    select: { target: true, nodeName: true },
+                });
+                return run ? [run.target, run.nodeName].filter(Boolean).join(' · ') : null;
+            }
+            if (path.startsWith('/api/wave/integrations/bschecker/changes/')) {
+                return (
+                    (
+                        await this.prisma.waveBsChange.findUnique({
+                            where: { id: uuid },
+                            select: { pointName: true },
+                        })
+                    )?.pointName ?? null
+                );
+            }
             if (path.startsWith('/api/wave/incidents/')) {
                 const incident = await this.prisma.waveNodeIncident.findUnique({
                     where: { uuid },
