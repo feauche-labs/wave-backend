@@ -193,6 +193,11 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
         action: 'Changed the exits of a BS Checker point',
     },
     {
+        method: 'PUT',
+        path: /^\/api\/wave\/sites$/,
+        action: 'Changed own sites',
+    },
+    {
         method: 'POST',
         path: /^\/api\/wave\/billing\/import$/,
         action: 'Imported payments from node billing',
