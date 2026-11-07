@@ -15,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 
+import { PrismaService } from '@common/database/prisma.service';
 import { GetJWTPayload } from '@common/decorators/get-jwt-payload';
 import { Roles } from '@common/decorators/roles/roles';
 import { HttpExceptionFilter } from '@common/exception/http-exception.filter';
@@ -24,6 +25,8 @@ import { ROLE } from '@libs/contracts/constants';
 
 import type { IJWTAuthPayload } from '@modules/auth/interfaces';
 
+import { bsVerdict, IBsRow } from '../integrations/wave-bs.logic';
+import { dpiVerdict } from '../integrations/wave-dpi.logic';
 import { WaveNodeChecksService } from './wave-node-checks.service';
 import { WaveNodeReserveService } from './wave-node-reserve.service';
 
@@ -43,6 +46,7 @@ const ipOf = (body: unknown, key = 'ip'): string => {
 @Controller('wave/nodes')
 export class WaveNodesController {
     constructor(
+        private readonly prisma: PrismaService,
         private readonly reserve: WaveNodeReserveService,
         private readonly checks: WaveNodeChecksService,
     ) {}
@@ -72,6 +76,57 @@ export class WaveNodesController {
         return {
             response: {
                 items: await this.checks.history(uuid, Number.isFinite(value) ? value : 20),
+            },
+        };
+    }
+
+    /**
+     * «Последние проверки» в паспорте ноды: Check-Host рабочего адреса (последняя с итогом, иначе последняя попытка),
+     * DPI Checker и BS Checker — итог словами и когда.
+     */
+    @Get(':uuid/latest-checks')
+    @HttpCode(HttpStatus.OK)
+    async latestChecks(@Param('uuid', ParseUUIDPipe) uuid: string) {
+        const node = await this.prisma.nodes.findUnique({
+            where: { uuid },
+            select: { address: true },
+        });
+        const [good, any, dpi, bs] = await Promise.all([
+            node ? this.checks.latestGood(uuid, [node.address]) : null,
+            node ? this.checks.latest(uuid, [node.address]) : null,
+            this.prisma.waveDpiCheck.findFirst({
+                where: { nodeUuid: uuid, status: { not: 'cancelled' } },
+                orderBy: { createdAt: 'desc' },
+            }),
+            this.prisma.waveBsRun.findFirst({
+                where: { nodeUuid: uuid, status: { not: 'ready' } },
+                orderBy: { createdAt: 'desc' },
+            }),
+        ]);
+        const check = node ? (good?.get(node.address) ?? any?.get(node.address) ?? null) : null;
+        return {
+            response: {
+                checkHost: check,
+                dpi: dpi
+                    ? {
+                          id: dpi.checkId,
+                          status: dpi.status,
+                          mode: dpi.mode,
+                          source: dpi.source,
+                          createdAt: dpi.createdAt.toISOString(),
+                          verdict: dpiVerdict(dpi),
+                      }
+                    : null,
+                bs: bs
+                    ? {
+                          id: bs.id,
+                          status: bs.status,
+                          createdAt: bs.createdAt.toISOString(),
+                          verdict: bsVerdict(
+                              (Array.isArray(bs.rows) ? bs.rows : []) as unknown as IBsRow[],
+                          ),
+                      }
+                    : null,
             },
         };
     }
@@ -122,15 +177,6 @@ export class WaveNodesController {
         return {
             response: await this.reserve.order(uuid, (body as { ips?: unknown } | null)?.ips),
         };
-    }
-
-    /** «Переключать само»: при блокировке из России — на первый отвечающий резервный адрес, не чаще раза в сутки. */
-    @Put(':uuid/reserve/auto')
-    @HttpCode(HttpStatus.OK)
-    async setAuto(@Param('uuid', ParseUUIDPipe) uuid: string, @Body() body: unknown) {
-        const value = (body as { auto?: unknown } | null)?.auto;
-        if (typeof value !== 'boolean') throw new BadRequestException('auto expected');
-        return { response: await this.reserve.setAuto(uuid, value) };
     }
 
     @Get(':uuid/reserve/plan')

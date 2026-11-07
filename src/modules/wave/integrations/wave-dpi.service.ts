@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { promises as dnsPromises } from 'node:dns';
-import { isIP } from 'node:net';
 
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
@@ -12,6 +10,7 @@ import { SubscriptionService } from '@modules/subscription/subscription.service'
 import { WaveIncidentsService } from '../monitor/wave-incidents.service';
 import { WaveMonitorSettingsService } from '../monitor/wave-monitor-settings.service';
 import { maintenanceActive } from '../monitor/wave-monitor.types';
+import { hostsWithNodes } from '../nodes/wave-host-nodes';
 import { tl } from '../wave-language';
 import { errorText } from './wave-dns.service';
 import {
@@ -21,9 +20,7 @@ import {
     DPI_FINISHED,
     DPI_RUNNING,
     dpiVerdict,
-    hostNodes,
     IDpiCheck,
-    IKeyHost,
     isDpiLocation,
     maskKey,
     matchLinks,
@@ -50,7 +47,8 @@ import { IWaveIntegrationSession } from './wave-integrations.types';
 
 const PAGE = 100;
 const SCHEDULE_KEY = 'dpi.schedule';
-const KEY_USER = 'dpi.key-user';
+/** Служебный пользователь, из подписки которого берутся ключи VLESS (сценарии смотрят, задан ли он). */
+export const DPI_KEY_USER = 'dpi.key-user';
 const KEEP_DAYS = 180;
 const DAY_MS = 86_400_000;
 
@@ -94,7 +92,7 @@ export interface IDpiRunBody {
 export type TDpiCheckView = IDpiCheck & {
     node: null | { name: string; uuid: string };
     /** Запущена из этой панели (вручную или по расписанию). */
-    panel: null | 'manual' | 'schedule';
+    panel: null | 'manual' | 'scenario' | 'schedule';
 };
 
 const popsOf = (raw: unknown): IDpiPop[] =>
@@ -138,7 +136,6 @@ export class WaveDpiService {
     private readonly details = new Map<string, IDpiCheck>();
     /** Где в списке DPI Checker начинается последняя неполная страница — если он идёт от старых к новым. */
     private readonly checksTail = new Map<string, number>();
-    private readonly resolved = new Map<string, { at: number; ips: string[] }>();
 
     constructor(
         private readonly prisma: PrismaService,
@@ -191,7 +188,7 @@ export class WaveDpiService {
         return {
             ...check,
             node: row?.nodeUuid ? { uuid: row.nodeUuid, name: row.nodeName ?? '—' } : null,
-            panel: row ? (row.source as 'manual' | 'schedule') : null,
+            panel: row ? (row.source as 'manual' | 'scenario' | 'schedule') : null,
         };
     }
 
@@ -245,7 +242,7 @@ export class WaveDpiService {
      */
     public async start(
         body: IDpiRunBody,
-        source: 'manual' | 'schedule',
+        source: 'manual' | 'scenario' | 'schedule',
         requestId: string,
         captured?: IWaveIntegrationSession,
     ): Promise<TDpiCheckView> {
@@ -552,7 +549,7 @@ export class WaveDpiService {
 
     /** null — ключ снова вставлять вручную. */
     public async setKeyUser(username: null | string) {
-        await this.write(KEY_USER, { username });
+        await this.write(DPI_KEY_USER, { username });
         return this.keyUser();
     }
 
@@ -759,7 +756,7 @@ export class WaveDpiService {
             checks.push({
                 ...check,
                 node: row?.nodeUuid ? { uuid: row.nodeUuid, name: row.nodeName ?? '—' } : null,
-                panel: row ? (row.source as 'manual' | 'schedule') : null,
+                panel: row ? (row.source as 'manual' | 'scenario' | 'schedule') : null,
             });
         }
         if (this.details.size > 500) this.details.clear();
@@ -1050,12 +1047,12 @@ export class WaveDpiService {
                 check?.results ??
                 ((Array.isArray(row.results) ? row.results : []) as IDpiCheck['results']),
             node: row.nodeUuid ? { uuid: row.nodeUuid, name: row.nodeName ?? '—' } : null,
-            panel: row.source as 'manual' | 'schedule',
+            panel: row.source as 'manual' | 'scenario' | 'schedule',
         };
     }
 
     private async keyUsername(): Promise<null | string> {
-        const saved = asObject(await this.read(KEY_USER));
+        const saved = asObject(await this.read(DPI_KEY_USER));
         return typeof saved.username === 'string' && saved.username ? saved.username : null;
     }
 
@@ -1104,64 +1101,8 @@ export class WaveDpiService {
                     'Панель не собрала ключи пользователя.',
                 ),
             );
-        const [rows, nodes] = await Promise.all([
-            this.prisma.hosts.findMany({
-                select: {
-                    uuid: true,
-                    remark: true,
-                    address: true,
-                    port: true,
-                    isDisabled: true,
-                    nodes: { select: { nodeUuid: true } },
-                    configProfileInbounds: {
-                        select: {
-                            type: true,
-                            configProfileInboundsToNodes: { select: { nodeUuid: true } },
-                        },
-                    },
-                },
-                orderBy: { viewPosition: 'asc' },
-            }),
-            this.prisma.nodes.findMany({ select: { uuid: true, address: true } }),
-        ]);
-        const hosts: IKeyHost[] = [];
-        for (const row of rows) {
-            hosts.push({
-                uuid: row.uuid,
-                name: row.remark,
-                address: row.address,
-                port: row.port,
-                disabled: row.isDisabled,
-                protocol: (row.configProfileInbounds?.type ?? 'vless').toLowerCase(),
-                nodeUuids: hostNodes({
-                    addresses: [row.address, ...(await this.resolve(row.address))],
-                    explicit: row.nodes.map((link) => link.nodeUuid),
-                    nodes,
-                    serving:
-                        row.configProfileInbounds?.configProfileInboundsToNodes.map(
-                            (link) => link.nodeUuid,
-                        ) ?? [],
-                }),
-            });
-        }
+        const hosts = await hostsWithNodes(this.prisma);
         return { hosts, links: matchLinks(hosts, result.response.enabledKeys) };
-    }
-
-    /** IP домена хоста — чтобы узнать, на какую ноду он ведёт; кэш 10 минут, ошибка — пусто. */
-    private async resolve(address: string): Promise<string[]> {
-        const host = address.trim().toLowerCase();
-        if (!host || isIP(host)) return [];
-        const cached = this.resolved.get(host);
-        if (cached && Date.now() - cached.at < 600_000) return cached.ips;
-        const lookup = async (kind: 4 | 6) =>
-            Promise.race([
-                kind === 4 ? dnsPromises.resolve4(host) : dnsPromises.resolve6(host),
-                new Promise<string[]>((resolve) => setTimeout(() => resolve([]), 3_000)),
-            ]).catch(() => [] as string[]);
-        const ips = [...(await lookup(4)), ...(await lookup(6))];
-        this.resolved.set(host, { at: Date.now(), ips });
-        if (this.resolved.size > 500) this.resolved.clear();
-        return ips;
     }
 
     private async read(key: string): Promise<unknown> {

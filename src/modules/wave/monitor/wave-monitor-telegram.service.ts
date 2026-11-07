@@ -27,6 +27,7 @@ export type TWaveTelegramEvent =
     | 'wave.online_drop'
     | 'wave.reminder'
     | 'wave.reserve_switched'
+    | 'wave.scenario'
     | 'wave.server_down'
     | 'wave.wave';
 

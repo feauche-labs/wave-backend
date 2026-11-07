@@ -977,3 +977,69 @@ model WaveBillingRate {
 
   @@map("wave_billing_rates")
 }
+
+/// Wave: попытки сценариев — что панель сделала сама по событию ноды (журнал срабатываний). Одна попытка на событие и
+/// его вид. Хранятся 90 дней.
+model WaveScenarioRun {
+  uuid         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  incidentUuid String    @map("incident_uuid") @db.Uuid
+  nodeUuid     String    @map("node_uuid") @db.Uuid
+  nodeName     String    @map("node_name")
+  /// Вид события: node_down, node_blocked, server_down, online_drop, cpu_high, mem_high, channel_high.
+  kind         String
+  /// Строка таблицы: node_down · node_blocked · server_down · online_drop · overload.
+  trigger      String
+  /// Правило на момент срабатывания: ждать, защита, шаги; own — свои правила ноды.
+  rule         Json
+  /// waiting — ждёт срока или итога проверки по ключу; running — идёт; done — закончено; cancelled — событие кончилось
+  /// раньше срока.
+  status       String
+  /// Где остановились: guard · dpi · dpi_wait · reserve · hosts · done.
+  stage        String    @default("guard")
+  /// ok · partial · failed · skipped
+  outcome      String?
+  /// Шаги: [{ at, step, tone, code, data }] — тексты собирает интерфейс.
+  steps        Json      @default("[]")
+  dueAt        DateTime  @map("due_at")
+  /// Повторы шага (Check-Host не проверил резервные адреса).
+  attempts     Int       @default(0)
+  dpiCheckId   String?   @map("dpi_check_id")
+  /// none — хосты не меняли; held — держит изменения хостов; restored — вернул; kept — возврат выключен.
+  restore      String    @default("none")
+  restoredAt   DateTime? @map("restored_at")
+  /// Кто вернул кнопкой «Вернуть сейчас»; null — сама панель.
+  restoredBy   String?   @map("restored_by")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @default(now()) @updatedAt @map("updated_at")
+  finishedAt   DateTime? @map("finished_at")
+
+  @@unique([incidentUuid, kind])
+  @@index([status, dueAt])
+  @@index([restore])
+  @@index([nodeUuid, createdAt])
+  @@index([createdAt])
+  @@map("wave_scenario_runs")
+}
+
+/// Wave: что сценарии поменяли в хостах — «было → стало» и какие попытки это держат. Пока держит хоть одна, не
+/// возвращаем; отпустили все — возвращаем, если хост не правили вручную.
+model WaveScenarioHold {
+  hostUuid  String   @map("host_uuid") @db.Uuid
+  /// disabled — хост отключён; remark — имя хоста.
+  field     String
+  nodeUuid  String   @map("node_uuid") @db.Uuid
+  /// Имя хоста до изменения — для журнала, если хост потом удалят.
+  hostName  String   @map("host_name")
+  before    String
+  after     String
+  runs      String[] @db.Uuid
+  /// Неудачные попытки вернуть (ошибка панели) — повторяем, но не бесконечно.
+  attempts  Int      @default(0)
+  error     String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@id([hostUuid, field])
+  @@index([nodeUuid])
+  @@map("wave_scenario_holds")
+}

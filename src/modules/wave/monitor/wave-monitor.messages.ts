@@ -216,8 +216,8 @@ function reserveHint(reserve: unknown): null | string {
         )}`;
     if (r.auto && r.count)
         return `🔀 ${tl(
-            '«Switch automatically» is on — the panel will try the reserve IPs',
-            'Включено «Переключать само» — панель попробует резервные IP',
+            'The scenario will try the reserve IPs',
+            'Сценарий попробует резервные IP',
         )}`;
     if (r.count)
         return `💡 ${tl(
@@ -617,8 +617,8 @@ export function reserveSwitchedMessage(trace: {
     const who =
         trace.by === 'auto'
             ? tl(
-                  'automatically — the address did not open from Russia',
-                  'само — адрес не открывался из России',
+                  'by a scenario — the address did not open from Russia',
+                  'сценарием — адрес не открывался из России',
               )
             : `${tl('manually', 'вручную')}${trace.user ? ` · ${trace.user}` : ''}`;
     return [
@@ -637,7 +637,7 @@ export function reserveSwitchedMessage(trace: {
     ].join('\n');
 }
 
-/** Само не переключило: ни один резервный адрес не открывается или Ремна не сменила адрес. */
+/** Сценарий не переключил: ни один резервный адрес не открывается или Ремна не сменила адрес. */
 export function reserveFailedMessage(data: {
     address: string;
     nodeName: string;

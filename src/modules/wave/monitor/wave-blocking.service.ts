@@ -11,6 +11,7 @@ import {
     TWaveCheckSource,
     WaveNodeChecksService,
 } from '../nodes/wave-node-checks.service';
+import { WaveScenarioSettingsService } from '../scenarios/wave-scenario-settings.service';
 import { blockedFromRussia, briefOf, reachDecision, stepData } from './wave-blocking.logic';
 import { WaveIncidentsService } from './wave-incidents.service';
 import { IWaveMonitorSettings } from './wave-monitor.settings';
@@ -78,6 +79,7 @@ export class WaveBlockingService {
         private readonly prisma: PrismaService,
         private readonly checks: WaveNodeChecksService,
         private readonly incidents: WaveIncidentsService,
+        private readonly scenarios: WaveScenarioSettingsService,
     ) {}
 
     public attach(handlers: IWaveBlockingHandlers): void {
@@ -229,24 +231,23 @@ export class WaveBlockingService {
     }
 
     /**
-     * Сколько резервных IP у ноды, включено ли «Переключать само» и не домен ли адрес (домен меняют в DNS) —
-     * для подсказки в событии.
+     * Сколько резервных IP у ноды, переключит ли её сценарий («Похоже на блокировку → Резервный IP») и не домен ли
+     * адрес (домен меняют в DNS) — для подсказки в событии.
      */
     public async reserveInfo(
         nodeUuid: string,
     ): Promise<{ auto: boolean; count: number; domain: boolean }> {
-        const [node, setting] = await Promise.all([
+        const [node, scenario] = await Promise.all([
             this.prisma.nodes.findUnique({
                 where: { uuid: nodeUuid },
                 select: { ips: true, address: true },
             }),
-            this.prisma.waveSetting.findUnique({ where: { key: `nodes.reserve:${nodeUuid}` } }),
+            this.scenarios.reserveAuto(nodeUuid).catch(() => ({ on: false })),
         ]);
         const ips = (node?.ips ?? []) as TNodeIps;
         const count = ips.filter((item) => item.status === 'RESERVE').length;
         const domain = !!node && isIP(node.address) === 0;
-        const auto = (setting?.value as { auto?: unknown } | null)?.auto === true;
-        return { count, auto: auto && count > 0 && !domain, domain };
+        return { count, auto: scenario.on && count > 0 && !domain, domain };
     }
 
     private async checkAndApply(

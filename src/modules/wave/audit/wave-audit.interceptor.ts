@@ -105,10 +105,21 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
         path: /^\/api\/wave\/nodes\/[^/]+\/reserve\/switch$/,
         action: 'Switched a node to a reserve IP',
     },
+    { method: 'PUT', path: /^\/api\/wave\/scenarios$/, action: 'Changed scenarios' },
     {
         method: 'PUT',
-        path: /^\/api\/wave\/nodes\/[^/]+\/reserve\/auto$/,
-        action: 'Changed automatic switching to a reserve IP',
+        path: /^\/api\/wave\/scenarios\/nodes\/[^/]+$/,
+        action: 'Changed node scenario rules',
+    },
+    {
+        method: 'DELETE',
+        path: /^\/api\/wave\/scenarios\/nodes\/[^/]+$/,
+        action: 'Removed node scenario rules',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/scenarios\/runs\/[^/]+\/restore$/,
+        action: 'Restored hosts after a scenario',
     },
     { method: 'POST', path: /^\/api\/wave\/billing\/items$/, action: 'Added a payment' },
     { method: 'PUT', path: /^\/api\/wave\/billing\/items\/[^/]+$/, action: 'Changed a payment' },

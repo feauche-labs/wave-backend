@@ -33,7 +33,7 @@ interface INodeWatch {
 }
 
 /** Выше порога — тревога; ниже порога на 10 % — норма; между ними — ничего не меняем (без «дребезга»). */
-const HYSTERESIS = 0.9;
+export const HYSTERESIS = 0.9;
 /** Онлайн вернулся — столько проверок подряд, прежде чем закрыть событие. */
 const ONLINE_BACK_CHECKS = 3;
 const RECENT_ONLINE_MS = 3 * 60_000;

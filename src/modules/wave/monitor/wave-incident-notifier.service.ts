@@ -136,6 +136,14 @@ export class WaveIncidentNotifierService {
         });
     }
 
+    /** Сценарий что-то сделал с хостами ноды (или не стал) — ответом на событие ноды, если оно ушло в Telegram. */
+    public scenario(nodeUuid: string, text: string, silent = false): void {
+        if (!this.telegram.isOn('wave.scenario')) return;
+        this.telegram.enqueue(async () => {
+            await this.telegram.send(text, { replyTo: await this.openRef(nodeUuid), silent });
+        });
+    }
+
     /** Сообщение открытого события ноды (сама нода или её волна) — чтобы ответить на него. */
     private async openRef(nodeUuid: string) {
         const open = await this.prisma.waveNodeIncident.findMany({

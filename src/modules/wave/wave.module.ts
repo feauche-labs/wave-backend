@@ -9,6 +9,7 @@ import { WaveBillingModule } from './billing/wave-billing.module';
 import { WaveIntegrationsModule } from './integrations/wave-integrations.module';
 import { WaveIncidentsModule } from './monitor/wave-monitor.module';
 import { WaveNodesModule } from './nodes/wave-nodes.module';
+import { WaveScenariosModule } from './scenarios/wave-scenarios.module';
 import { WaveSitesModule } from './sites/wave-sites.module';
 import { WaveStatsModule } from './stats/wave-stats.module';
 import { WaveEnvService } from './wave-env.service';
@@ -26,6 +27,7 @@ import { WaveService } from './wave.service';
         WaveIncidentsModule,
         WaveIntegrationsModule,
         WaveNodesModule,
+        WaveScenariosModule,
         WaveSitesModule,
         WaveStatsModule,
     ],

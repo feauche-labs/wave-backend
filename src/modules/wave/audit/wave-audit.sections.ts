@@ -12,6 +12,7 @@ export const WAVE_AUDIT_SECTIONS = [
             '/api/node-integrations',
             '/api/node-ssh',
             '/api/wave/nodes',
+            '/api/wave/scenarios',
         ],
     },
     { key: 'hosts', prefixes: ['/api/hosts'] },

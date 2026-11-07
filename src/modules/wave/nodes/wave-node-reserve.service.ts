@@ -73,12 +73,11 @@ export interface IWaveReserveSwitch {
     user: null | string;
 }
 
-/** Запись ноды: «Переключать само», последняя попытка и переключение, с какого адреса когда ушли. */
+/**
+ * Запись ноды: последнее переключение и с какого адреса когда ушли. Переключение само — шаг сценария «Похоже на
+ * блокировку → Резервный IP» (прежний флаг «Переключать само» перенесён в свои правила ноды).
+ */
 export interface IWaveReserveStored {
-    auto: boolean;
-    /** Прошлую попытку автопереключения сорвал Check-Host — повтор скоро, а не через сутки. */
-    autoRetrySoon: boolean;
-    autoTriedAt: null | string;
     lastSwitch: IWaveReserveSwitch | null;
     wasPrimary: Record<string, string>;
 }
@@ -87,9 +86,6 @@ export interface IWaveReserveView {
     address: string;
     /** Адрес ноды — домен, а не IP: переключать нельзя. */
     addressIsIp: boolean;
-    /** «Переключать само». */
-    auto: boolean;
-    autoTriedAt: null | string;
     items: { check: IWaveReserveCheck | null; ip: string; wasPrimaryUntil: null | string }[];
     lastSwitch: IWaveReserveSwitch | null;
     port: null | number;
@@ -120,13 +116,16 @@ export interface IWaveSwitchResult {
     plan: IWaveSwitchPlan;
     reserve: IWaveReserveView;
     switched: boolean;
+    /** Что поменялось вместе с адресом — для журнала сценария. */
+    trace: IWaveSwitchTrace | null;
 }
 
-/** Итог автопереключения: на какой адрес ушли или какие адреса пробовали. */
+/** Итог переключения сценарием: на какой адрес ушли или какие адреса пробовали. */
 export interface IWaveFailover {
     from: string;
     reason: null | string;
     switched: null | string;
+    trace: IWaveSwitchTrace | null;
     tried: { ip: string; verdict: TWaveTcpVerdict }[];
 }
 
@@ -211,8 +210,6 @@ export class WaveNodeReserveService {
             address: node.address,
             port: node.port,
             addressIsIp,
-            auto: stored.auto && reserves.length > 0 && addressIsIp,
-            autoTriedAt: stored.autoTriedAt,
             items: reserves.map((ip) => ({
                 ip,
                 check: summary(ip),
@@ -266,8 +263,6 @@ export class WaveNodeReserveService {
         await this.saveIps(uuid, rest);
         await this.update(uuid, (stored) => {
             delete stored.wasPrimary[ip];
-            // Убрали последний резервный — «Переключать само» выключается: переключать не на что.
-            if (!this.reserveIps(rest).length) stored.auto = false;
         });
         return this.get(uuid);
     }
@@ -291,26 +286,19 @@ export class WaveNodeReserveService {
         return this.get(uuid);
     }
 
-    /** «Переключать само»: без резервных адресов и у ноды с адресом-доменом (его меняют в DNS) включить нельзя. */
-    public async setAuto(uuid: string, auto: boolean): Promise<IWaveReserveView> {
-        const node = await this.node(uuid);
-        if (auto && isIP(node.address) === 0) throw new BadRequestException('address_is_domain');
-        if (auto && !this.reserveIps(node.ips).length) throw new BadRequestException('no_reserves');
-        await this.update(uuid, (stored) => {
-            stored.auto = auto;
-        });
-        return this.get(uuid);
-    }
-
     /** Что поменяется при переключении — без изменений. */
     public async plan(uuid: string, rawTo: string): Promise<IWaveSwitchPlan> {
         return (await this.planWithRecords(uuid, rawTo)).plan;
     }
 
-    /** План, DNS-записи и мосты BS Checker со старым IP, которые поменяются вместе с нодой. */
+    /**
+     * План, DNS-записи и мосты BS Checker со старым IP, которые поменяются вместе с нодой. withDns: false — без DNS и
+     * мостов (сценарий с выключенным «Менять DNS и мосты»): к сервисам не обращаемся вовсе.
+     */
     private async planWithRecords(
         uuid: string,
         rawTo: string,
+        withDns = true,
     ): Promise<{ bridges: IBsSwitchItem[]; plan: IWaveSwitchPlan; records: IWaveDnsRecord[] }> {
         const to = normalizeIp(rawTo);
         const node = await this.node(uuid);
@@ -321,16 +309,17 @@ export class WaveNodeReserveService {
                 : !this.reserveIps(node.ips).includes(to)
                   ? 'not_reserve'
                   : null;
+        const skip = !!blocked || !withDns;
         const [hosts, dns, connected, bridges, bsConnected] = await Promise.all([
             this.hostsOn(from),
-            blocked
+            skip
                 ? Promise.resolve({ records: [] as IWaveDnsRecord[], note: null })
                 : this.dns.recordsOn(from),
-            this.dns.anyConnected(),
-            blocked
+            withDns ? this.dns.anyConnected() : Promise.resolve(false),
+            skip
                 ? Promise.resolve({ items: [] as IBsSwitchItem[], note: null })
                 : this.bridges.on(from),
-            this.bridges.connected(),
+            withDns ? this.bridges.connected() : Promise.resolve(false),
         ]);
         const plan: IWaveSwitchPlan = {
             from,
@@ -381,11 +370,17 @@ export class WaveNodeReserveService {
         uuid: string,
         rawTo: string,
         actor: { by: 'auto' | 'manual'; user: null | string },
+        options: { dns?: boolean } = {},
     ): Promise<IWaveSwitchResult> {
         if (this.switching.has(uuid)) throw new ConflictException('switch_in_progress');
         this.switching.add(uuid);
         try {
-            const { plan, records, bridges } = await this.planWithRecords(uuid, rawTo);
+            // Сценарий с выключенным «Менять DNS и мосты» — только адрес ноды и хосты.
+            const { plan, records, bridges } = await this.planWithRecords(
+                uuid,
+                rawTo,
+                options.dns !== false,
+            );
             if (plan.blocked) throw new BadRequestException(plan.blocked);
             const node = await this.node(uuid);
             const { from, to } = plan;
@@ -422,7 +417,7 @@ export class WaveNodeReserveService {
                     step.ok = false;
                     step.error = 'skipped';
                 }
-                return { plan, reserve: await this.get(uuid), switched: false };
+                return { plan, reserve: await this.get(uuid), switched: false, trace: null };
             }
 
             const hosts = this.moduleRef.get(HostsService, { strict: false });
@@ -527,24 +522,25 @@ export class WaveNodeReserveService {
                     this.logger.warn(`Reserve switch trace: ${String(error)}`);
                 }
             }
-            return { plan, reserve: await this.get(uuid), switched: true };
+            return { plan, reserve: await this.get(uuid), switched: true, trace };
         } finally {
             this.switching.delete(uuid);
         }
     }
 
     /**
-     * Автопереключение: резервные по порядку, каждому — свежая проверка; первый, что открывается отовсюду, —
+     * Переключение сценарием: резервные по порядку, каждому — свежая проверка; первый, что открывается отовсюду, —
      * переключаем. Ремна не сменила адрес ноды — дальше не пробуем (дело не в адресе). Ни один резервный не
      * проверился (Check-Host не ответил) — это не «резервные не отвечают»: причина check_failed.
      */
-    public async failover(uuid: string): Promise<IWaveFailover> {
+    public async failover(uuid: string, options: { dns?: boolean } = {}): Promise<IWaveFailover> {
         const node = await this.node(uuid);
         const result: IWaveFailover = {
             from: node.address,
             switched: null,
             tried: [],
             reason: null,
+            trace: null,
         };
         let answered = 0;
         for (const ip of this.reserveIps(node.ips)) {
@@ -553,9 +549,10 @@ export class WaveNodeReserveService {
             if (!hasResult(check)) continue;
             answered++;
             if (check.verdict !== 'reachable') continue;
-            const switched = await this.switchTo(uuid, ip, { by: 'auto', user: null });
+            const switched = await this.switchTo(uuid, ip, { by: 'auto', user: null }, options);
             if (switched.switched) {
                 result.switched = ip;
+                result.trace = switched.trace;
             } else {
                 result.reason = switched.plan.steps[0]?.error ?? 'update_failed';
             }
@@ -565,30 +562,9 @@ export class WaveNodeReserveService {
         return result;
     }
 
-    /** Отметить попытку автопереключения: неудачная ждёт сутки, сорванная Check-Host — 10 минут. */
-    public async markAutoTried(uuid: string, retrySoon = false): Promise<void> {
-        await this.update(uuid, (stored) => {
-            stored.autoTriedAt = new Date().toISOString();
-            stored.autoRetrySoon = retrySoon;
-        });
-    }
-
-    /** Запись ноды как есть сейчас — автопереключение перечитывает её прямо перед попыткой. */
+    /** Запись ноды как есть сейчас — сценарий смотрит, когда переключали в последний раз. */
     public async record(uuid: string): Promise<IWaveReserveStored> {
         return this.stored(uuid);
-    }
-
-    /** Ноды с включённым «Переключать само» и их записи — для планировщика. */
-    public async autoNodes(): Promise<Map<string, IWaveReserveStored>> {
-        const rows = await this.prisma.waveSetting.findMany({
-            where: { key: { startsWith: RESERVE_PREFIX } },
-        });
-        const result = new Map<string, IWaveReserveStored>();
-        for (const row of rows) {
-            const stored = this.parse(row.value);
-            if (stored.auto) result.set(row.key.slice(RESERVE_PREFIX.length), stored);
-        }
-        return result;
     }
 
     // ── Внутреннее ──────────────────────────────────────────────────────────────────
@@ -640,9 +616,6 @@ export class WaveNodeReserveService {
         };
         const last = raw.lastSwitch;
         return {
-            auto: raw.auto === true,
-            autoRetrySoon: raw.autoRetrySoon === true,
-            autoTriedAt: typeof raw.autoTriedAt === 'string' ? raw.autoTriedAt : null,
             wasPrimary: { ...raw.wasPrimary },
             // В старой записи «by» — имя администратора; теперь — кто переключил (вручную/само) и имя отдельно.
             lastSwitch:
@@ -682,7 +655,12 @@ export class WaveNodeReserveService {
         const stored = await this.stored(uuid);
         change(stored);
         const key = `${RESERVE_PREFIX}${uuid}`;
-        const value = stored as unknown as Prisma.InputJsonValue;
+        // Прочие поля записи (прежнее «Переключать само» до переноса в сценарии) не теряем.
+        const raw = (await this.prisma.waveSetting.findUnique({ where: { key } }))?.value;
+        const value = {
+            ...(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}),
+            ...stored,
+        } as unknown as Prisma.InputJsonValue;
         await this.prisma.waveSetting.upsert({
             where: { key },
             create: { key, value },

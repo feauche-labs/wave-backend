@@ -8,7 +8,7 @@ import type {
 
 /**
  * Wave: правила проверок доступности снаружи — без базы и сети, чтобы проверять их отдельно:
- * что считать блокировкой, какое событие открыть или закрыть, когда переключать на резервный IP само.
+ * что считать блокировкой, какое событие открыть или закрыть.
  */
 
 /** Заблокирован ли адрес из России по итогу проверки: полностью или подтверждённо частично. */
@@ -107,40 +107,4 @@ export function reachDecision(input: {
             return { type: 'wait_online', need: Math.round(need) };
     }
     return { type: 'close' };
-}
-
-const DAY_MS = 86_400_000;
-/** Решаем только по свежей проверке рабочего адреса. */
-const AUTO_FRESH_MS = 30 * 60_000;
-/** Попытка сорвалась из-за Check-Host (не ответил) — повторяем так скоро, а не через сутки. */
-export const AUTO_RETRY_MS = 10 * 60_000;
-
-/**
- * «Переключать само»: рабочий адрес по свежей проверке (до 30 минут) не открывается из России, а из других стран
- * открывается; не чаще раза в сутки на ноду — и неудачная попытка тоже ждёт сутки. Если же попытку сорвал сам
- * Check-Host (резервные не проверились), повторяем через 10 минут.
- */
-export function autoEligible(input: {
-    address: string;
-    autoTriedAt: null | string;
-    disabled: boolean;
-    isIp: boolean;
-    lastSwitchAt: null | string;
-    latest: { at: string; verdict: string } | null;
-    maintenance: boolean;
-    now: number;
-    /** Прошлую попытку сорвал Check-Host. */
-    retrySoon: boolean;
-}): boolean {
-    const { now } = input;
-    if (input.disabled || input.maintenance || !input.isIp) return false;
-    if (input.lastSwitchAt && now - Date.parse(input.lastSwitchAt) < DAY_MS) return false;
-    const wait = input.retrySoon ? AUTO_RETRY_MS : DAY_MS;
-    if (input.autoTriedAt && now - Date.parse(input.autoTriedAt) < wait) return false;
-    const latest = input.latest;
-    return (
-        !!latest &&
-        latest.verdict === 'russia_unreachable' &&
-        now - Date.parse(latest.at) <= AUTO_FRESH_MS
-    );
 }

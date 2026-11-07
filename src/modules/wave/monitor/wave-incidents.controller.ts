@@ -30,13 +30,21 @@ import { TNodeSystemInfo, TNodeSystemStats } from '@libs/contracts/models/node-s
 import type { IJWTAuthPayload } from '@modules/auth/interfaces';
 
 import { WaveNodeFoldersService } from '../folders/wave-node-folders.service';
+import { bsVerdict, IBsRow } from '../integrations/wave-bs.logic';
+import { dpiVerdict, IDpiPoint } from '../integrations/wave-dpi.logic';
+import { WaveScenarioRunsService } from '../scenarios/wave-scenario-runs.service';
+import { WaveScenarioSettingsService } from '../scenarios/wave-scenario-settings.service';
+import { triggerOf } from '../scenarios/wave-scenarios.types';
 import { WaveIncidentNotifierService } from './wave-incident-notifier.service';
 import { IWaveIncident, TWaveIncidentFilter, WaveIncidentsService } from './wave-incidents.service';
 import { WaveMonitorSettingsService } from './wave-monitor-settings.service';
+import { HYSTERESIS } from './wave-monitor.logic';
 import { IWaveMonitorSettings } from './wave-monitor.settings';
 import { WaveNodeMetricsService } from './wave-node-metrics.service';
 
 const FILTERS: TWaveIncidentFilter[] = ['active', 'resolved', 'all'];
+/** Проверки рядом с событием: начатые чуть раньше его открытия тоже о нём. */
+const NEAR_MS = 30 * 60_000;
 const PERIODS = ['1h', '24h', '7d'] as const;
 
 /** Wave: события по нодам, пороги мониторинга и замеры нод — для страницы «События» и карточки ноды. */
@@ -54,6 +62,8 @@ export class WaveIncidentsController {
         private readonly settings: WaveMonitorSettingsService,
         private readonly metrics: WaveNodeMetricsService,
         private readonly folders: WaveNodeFoldersService,
+        private readonly scenarioRuns: WaveScenarioRunsService,
+        private readonly scenarioSettings: WaveScenarioSettingsService,
     ) {}
 
     @Get('incidents')
@@ -96,13 +106,14 @@ export class WaveIncidentsController {
     async get(@Param('uuid', ParseUUIDPipe) uuid: string) {
         const incident = await this.incidents.get(uuid);
         if (!incident) throw new NotFoundException('Event not found');
-        const [members, similar, node, wave] = await Promise.all([
+        const [members, similar, node, wave, around] = await Promise.all([
             incident.kind === 'wave' ? this.incidents.members(uuid) : Promise.resolve([]),
             this.incidents.similar(incident),
             incident.nodeUuid ? this.nodeNow(incident.nodeUuid) : Promise.resolve(null),
             incident.waveUuid ? this.incidents.get(incident.waveUuid) : Promise.resolve(null),
+            this.around(incident),
         ]);
-        return { response: { incident, members, similar, node, wave } };
+        return { response: { incident, members, similar, node, wave, ...around } };
     }
 
     /** Закрыть вручную. Волна — вместе со всеми её нодами. Пока проблема не пройдёт, монитор не откроет снова. */
@@ -289,6 +300,123 @@ export class WaveIncidentsController {
                     : null,
             uptimeSec: node.isConnected && sysStats ? Math.round(sysStats.uptime) : null,
             xrayUptimeSec: node.isConnected && uptime !== null ? Number(uptime) : null,
+        };
+    }
+
+    /**
+     * Для блоков страницы события: проверки Check-Host (сейчас и та, по которой событие открылось), последние
+     * проверки DPI и BS, что сделал сценарий, чего ждём до закрытия (онлайн, связь, нагрузка), отметка БС.
+     */
+    private async around(incident: IWaveIncident) {
+        const nodeUuid = incident.nodeUuid;
+        if (!nodeUuid || incident.kind === 'wave') return {};
+        const d = incident.details;
+        const from = new Date(incident.openedAt.getTime() - NEAR_MS);
+        const to = incident.resolvedAt ?? new Date();
+        const atOf = (brief: unknown) => {
+            const at = (brief as { at?: unknown } | null | undefined)?.at;
+            return typeof at === 'string' ? new Date(at) : null;
+        };
+        const openedAt = atOf(d.check) ?? atOf(d.outside);
+        const trigger = triggerOf(incident.kind);
+        const [row, settings, baselines, whitelist] = await Promise.all([
+            this.prisma.nodes.findUnique({ where: { uuid: nodeUuid }, select: { address: true } }),
+            this.settings.get(),
+            this.metrics.baselines(),
+            this.prisma.waveSetting.findUnique({ where: { key: 'nodes.whitelist' } }),
+        ]);
+        const [current, opened, history, dpi, bs, runs, rule] = await Promise.all([
+            row
+                ? this.prisma.waveNodeCheck.findFirst({
+                      where: { nodeUuid, address: row.address, createdAt: { gte: from, lte: to } },
+                      orderBy: { createdAt: 'desc' },
+                  })
+                : null,
+            openedAt
+                ? this.prisma.waveNodeCheck.findFirst({ where: { nodeUuid, createdAt: openedAt } })
+                : null,
+            this.prisma.waveNodeCheck.count({ where: { nodeUuid } }),
+            this.prisma.waveDpiCheck.findFirst({
+                where: { nodeUuid, createdAt: { gte: from, lte: to } },
+                orderBy: { createdAt: 'desc' },
+            }),
+            this.prisma.waveBsRun.findFirst({
+                where: { nodeUuid, status: { not: 'ready' }, createdAt: { gte: from, lte: to } },
+                orderBy: { createdAt: 'desc' },
+            }),
+            this.scenarioRuns.forIncident(incident.uuid),
+            trigger ? this.scenarioSettings.ruleOf(nodeUuid, trigger) : null,
+        ]);
+        const check = (value: typeof current) =>
+            value
+                ? {
+                      uuid: value.uuid,
+                      nodeUuid: value.nodeUuid,
+                      address: value.address,
+                      at: value.createdAt.toISOString(),
+                      source: value.source,
+                      verdict: value.verdict,
+                      confirmed: value.confirmed,
+                      error: value.error,
+                      ports: value.ports,
+                  }
+                : null;
+        const baseline = Number(d.baseline);
+        const usual = baselines.get(nodeUuid) ?? null;
+        const reach = incident.kind === 'node_blocked' || incident.kind === 'server_down';
+        const points = (Array.isArray(dpi?.results) ? dpi.results : []) as unknown as IDpiPoint[];
+        return {
+            checks: {
+                current: check(current),
+                opened: opened && opened.uuid !== current?.uuid ? check(opened) : null,
+                history,
+            },
+            dpi: dpi
+                ? {
+                      id: dpi.checkId,
+                      status: dpi.status,
+                      mode: dpi.mode,
+                      source: dpi.source,
+                      cost: dpi.cost,
+                      createdAt: dpi.createdAt.toISOString(),
+                      completedAt: dpi.completedAt?.toISOString() ?? null,
+                      verdict: dpiVerdict(dpi),
+                      points: points.map((point) => ({
+                          location: point.location,
+                          state: point.state,
+                          reason: point.reason,
+                      })),
+                  }
+                : null,
+            bs: bs
+                ? {
+                      id: bs.id,
+                      status: bs.status,
+                      createdAt: bs.createdAt.toISOString(),
+                      verdict: bsVerdict(
+                          (Array.isArray(bs.rows) ? bs.rows : []) as unknown as IBsRow[],
+                      ),
+                  }
+                : null,
+            scenario: { rule, runs },
+            whitelist:
+                Array.isArray(whitelist?.value) &&
+                (whitelist.value as unknown[]).includes(nodeUuid),
+            need: {
+                downChecks: settings.downRecoveryChecks,
+                usual: usual === null ? null : Math.round(usual),
+                // Порт снова открыт — ждём и онлайн: половина от меньшего из «до падения» и «обычно в этот час».
+                online:
+                    reach && Number.isFinite(baseline) && baseline > 0
+                        ? Math.round(0.5 * Math.min(baseline, usual ?? baseline))
+                        : incident.kind === 'online_drop' && Number.isFinite(baseline)
+                          ? Math.round((baseline * settings.onlineRecoveryPercent) / 100)
+                          : null,
+                below: Number.isFinite(Number(d.threshold))
+                    ? Math.round(Number(d.threshold) * HYSTERESIS * 100) / 100
+                    : null,
+                minutes: settings.resourceMinutes,
+            },
         };
     }
 
