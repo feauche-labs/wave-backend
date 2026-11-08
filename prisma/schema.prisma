@@ -1043,3 +1043,62 @@ model WaveScenarioHold {
   @@index([nodeUuid])
   @@map("wave_scenario_holds")
 }
+
+/// Wave: свои домены — сроки сертификатов (проверка каждые 6 ч) и самих доменов (wave_domain_zones). Имя и порт
+/// уникальны. Итоги проверки — JSON: front — что видят посетители (адрес из DNS), server — сертификат на самом сервере
+/// (адрес сервера домена или адрес из записи Cloudflare).
+model WaveDomain {
+  uuid          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Строчными, без точки на конце, IDN — в punycode.
+  name          String
+  port          Int       @default(443)
+  /// Где проверить сертификат напрямую (IP или имя сервера); пусто — только по адресу из DNS.
+  serverAddress String?   @map("server_address")
+  /// Регистрируемый домен — по нему срок регистрации.
+  zone          String
+  /// Откуда добавлен: manual, panel, sub, host, dns, billing.
+  source        String    @default("manual")
+  front         Json?
+  server        Json?
+  checkedAt     DateTime? @map("checked_at")
+  /// Проверок с бедой подряд: сообщение — после второй.
+  failStreak    Int       @default(0) @map("fail_streak")
+  /// Что уже сообщено в Telegram: { front: { cert, steps, problem }, server: { … } }.
+  notified      Json      @default("{}")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @default(now()) @updatedAt @map("updated_at")
+
+  @@unique([name, port])
+  @@index([zone])
+  @@map("wave_domains")
+}
+
+/// Wave: срок регистрации домена — одна запись на зону; из открытой справки реестра (RDAP или WHOIS).
+model WaveDomainZone {
+  zone      String    @id
+  expiresAt DateTime? @map("expires_at")
+  registrar String?
+  /// rdap, whois — дата из справки; none — реестр срок не показывает; missing — реестр не знает домен; error — не ответил.
+  source    String    @default("none")
+  checkedAt DateTime? @map("checked_at")
+  /// Что уже сообщено в Telegram: { cert: конец срока, steps }.
+  notified  Json      @default("{}")
+
+  @@map("wave_domain_zones")
+}
+
+/// Wave: история доменов — обновления сертификатов и сроков, беды и сообщения в Telegram. Хранится 180 дней.
+model WaveDomainEvent {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainUuid String?  @map("domain_uuid") @db.Uuid
+  zone       String?
+  /// added, renewed, problem, recovered, notice, zone_renewed.
+  kind       String
+  data       Json     @default("{}")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([domainUuid, createdAt])
+  @@index([zone, createdAt])
+  @@index([createdAt])
+  @@map("wave_domain_events")
+}

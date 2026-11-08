@@ -19,6 +19,7 @@ export type TWaveTelegramEvent =
     | 'wave.dns_auto'
     | 'wave.dns_failed'
     | 'wave.dns_manual'
+    | 'wave.domains'
     | 'wave.dpi_result'
     | 'wave.mem_high'
     | 'wave.node_blocked'

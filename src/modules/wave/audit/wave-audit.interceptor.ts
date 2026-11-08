@@ -208,6 +208,17 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
         path: /^\/api\/wave\/sites$/,
         action: 'Changed own sites',
     },
+    { method: 'POST', path: /^\/api\/wave\/integrations\/domains$/, action: 'Added domains' },
+    {
+        method: 'PATCH',
+        path: /^\/api\/wave\/integrations\/domains\/[^/]+$/,
+        action: 'Changed domain check',
+    },
+    {
+        method: 'DELETE',
+        path: /^\/api\/wave\/integrations\/domains\/[^/]+$/,
+        action: 'Removed a domain',
+    },
     {
         method: 'POST',
         path: /^\/api\/wave\/billing\/import$/,
@@ -240,6 +251,8 @@ const SKIP = [
     /^\/api\/wave\/integrations\/dpi\/estimate$/,
     /^\/api\/wave\/integrations\/dpi\/tools\/noisy$/,
     /^\/api\/wave\/integrations\/[^/]+\/refresh$/,
+    // Проверка сертификатов и сроков доменов ничего не меняет.
+    /^\/api\/wave\/integrations\/domains\/check$/,
     // BS Checker: расчёт цены, подготовка изменения (сервису ничего не пишется), проверки — ничего не меняют.
     /^\/api\/wave\/integrations\/bschecker\/preview$/,
     /^\/api\/wave\/integrations\/bschecker\/(rentals|ws)\/[^/]+\/changes$/,

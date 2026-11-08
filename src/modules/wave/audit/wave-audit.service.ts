@@ -160,6 +160,17 @@ export class WaveAuditService implements OnApplicationBootstrap, OnModuleDestroy
                     )?.name ?? null
                 );
             }
+            if (path.startsWith('/api/wave/integrations/domains/')) {
+                const domain = await this.prisma.waveDomain.findUnique({
+                    where: { uuid },
+                    select: { name: true, port: true },
+                });
+                return domain
+                    ? domain.port === 443
+                        ? domain.name
+                        : `${domain.name}:${domain.port}`
+                    : null;
+            }
             if (path.startsWith('/api/wave/scenarios/runs/')) {
                 return (
                     (

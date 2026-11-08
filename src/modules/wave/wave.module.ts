@@ -6,6 +6,7 @@ import { WaveAuditInterceptor } from './audit/wave-audit.interceptor';
 import { WaveAuditService } from './audit/wave-audit.service';
 import { WaveBackupsModule } from './backups/wave-backups.module';
 import { WaveBillingModule } from './billing/wave-billing.module';
+import { WaveDomainsModule } from './domains/wave-domains.module';
 import { WaveIntegrationsModule } from './integrations/wave-integrations.module';
 import { WaveIncidentsModule } from './monitor/wave-monitor.module';
 import { WaveNodesModule } from './nodes/wave-nodes.module';
@@ -24,6 +25,7 @@ import { WaveService } from './wave.service';
         CqrsModule,
         WaveBackupsModule,
         WaveBillingModule,
+        WaveDomainsModule,
         WaveIncidentsModule,
         WaveIntegrationsModule,
         WaveNodesModule,
