@@ -174,7 +174,7 @@ const TOOLS: IToolDefinition[] = [
         name: 'get_config',
         kind: 'read',
         description:
-            'Конфигурация Remnawave (без секретов). section: profiles — профили Xray и их входы; profile — один профиль целиком (name); snippets — сниппеты (name — содержимое одного); hosts — хосты подписки (name — фильтр); squads — внутренние и внешние сквады; subscription — настройки подписки, шаблоны, страницы подписки; plugins — плагины нод.',
+            'Конфигурация Remnawave (без секретов). section: profiles — профили Xray и их входы; profile — один профиль целиком (name); snippets — сниппеты (name — содержимое одного); hosts — хосты подписки (name — фильтр; видно, если хост отдаётся только при некоторых правилах ответов подписки или не во всех типах подписки); squads — внутренние и внешние сквады; subscription — настройки подписки, шаблоны, страницы подписки; plugins — плагины нод.',
         parameters: object(
             {
                 section: {

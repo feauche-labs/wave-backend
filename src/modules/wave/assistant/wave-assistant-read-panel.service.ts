@@ -387,6 +387,8 @@ export class WaveAssistantPanelReader {
                             tags: true,
                             internalSquadsMode: true,
                             serverDescription: true,
+                            excludeFromSubscriptionTypes: true,
+                            includeInSrrRules: true,
                             configProfileInbounds: { select: { tag: true } },
                         },
                         orderBy: { viewPosition: 'asc' },
@@ -419,6 +421,13 @@ export class WaveAssistantPanelReader {
                         disabled: host.isDisabled || undefined,
                         hidden: host.isHidden || undefined,
                         tags: host.tags.length ? host.tags : undefined,
+                        // Только для этих правил ответа подписки (пусто — для всех) и без каких типов подписки.
+                        onlyForResponseRules: host.includeInSrrRules.length
+                            ? host.includeInSrrRules
+                            : undefined,
+                        notInSubscriptionTypes: host.excludeFromSubscriptionTypes.length
+                            ? host.excludeFromSubscriptionTypes
+                            : undefined,
                         squadsMode: host.internalSquadsMode,
                         description: note(host.serverDescription, 60) ?? undefined,
                     }));
