@@ -255,6 +255,11 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
         action: 'Changed the assistant default model',
     },
     {
+        method: 'PUT',
+        path: /^\/api\/wave\/assistant\/web$/,
+        action: 'Changed whether the assistant may open websites',
+    },
+    {
         method: 'POST',
         path: /^\/api\/wave\/assistant\/knowledge\/articles$/,
         action: 'Created a knowledge base article',

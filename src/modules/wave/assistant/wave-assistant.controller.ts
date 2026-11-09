@@ -43,6 +43,7 @@ import {
 } from './wave-assistant.providers';
 import { QUESTION_MAX, WaveAssistantService } from './wave-assistant.service';
 import { TAssistantTurnEvent } from './wave-assistant.types';
+import { WaveWebService } from './web/wave-web.service';
 
 const provider = z.enum(ASSISTANT_PROVIDERS);
 const modelRef = z.object({ provider, model: z.string().trim().min(1).max(200) });
@@ -67,6 +68,7 @@ const testSchema = z.object({
 const modelsSchema = z.object({ key: z.string().max(600).optional() });
 const finishSchema = z.object({ loginId: z.string().uuid(), url: z.string().min(4).max(8000) });
 const metaSchema = z.object({ title: z.string().max(200).optional(), model: modelRef.optional() });
+const webSchema = z.object({ enabled: z.boolean() });
 
 function parse<T extends z.ZodType>(schema: T, body: unknown): z.infer<T> {
     const result = schema.safeParse(body ?? {});
@@ -98,6 +100,7 @@ export class WaveAssistantController {
         private readonly assistant: WaveAssistantService,
         private readonly connections: WaveAssistantConnectionsService,
         private readonly chatgpt: WaveAssistantChatgptService,
+        private readonly web: WaveWebService,
     ) {}
 
     // ── Подключения ──
@@ -105,7 +108,19 @@ export class WaveAssistantController {
     @Get('status')
     @HttpCode(HttpStatus.OK)
     async status() {
-        return { response: { ...(await this.connections.status()), usageUrl: CHATGPT_USAGE_URL } };
+        const [status, web] = await Promise.all([this.connections.status(), this.web.enabled()]);
+        return { response: { ...status, usageUrl: CHATGPT_USAGE_URL, web: { enabled: web } } };
+    }
+
+    /** Право «Открывать сайты»: ассистент читает страницы в интернете (только читает). */
+    @Put('web')
+    @HttpCode(HttpStatus.OK)
+    async setWeb(@Body() body: unknown) {
+        const { enabled } = parse(webSchema, body);
+        await this.web.setEnabled(enabled);
+        return {
+            response: { enabled, name: enabled ? tl('On', 'Включено') : tl('Off', 'Выключено') },
+        };
     }
 
     /** Модели всех подключённых провайдеров — для выбора в чате и модели по умолчанию. */

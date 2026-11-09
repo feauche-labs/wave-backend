@@ -35,6 +35,7 @@ import {
     IAssistantTrailItem,
     TAssistantTurnEvent,
 } from './wave-assistant.types';
+import { urlsInText, WEB_FOUND_KEEP, WaveWebScope, WaveWebService } from './web/wave-web.service';
 
 /** Сколько шагов «посмотреть → подумать» в одном ответе. */
 const MAX_ROUNDS = 10;
@@ -109,6 +110,7 @@ export class WaveAssistantService {
         private readonly kb: WaveKbService,
         private readonly tools: WaveAssistantToolsService,
         private readonly monitorSettings: WaveMonitorSettingsService,
+        private readonly web: WaveWebService,
     ) {}
 
     // ── Беседы ──
@@ -405,6 +407,8 @@ export class WaveAssistantService {
         const advice: IAssistantAdvice[] = [];
         const remembered: IAssistantRemembered[] = [];
         const knowledge: IAssistantKnowledgeWrite[] = [];
+        /** Что можно открыть в интернете; null — право «Открывать сайты» выключено. */
+        let webScope: null | WaveWebScope = null;
         let roundText = '';
         let answer = '';
         const modelView = {
@@ -427,6 +431,9 @@ export class WaveAssistantService {
                 advice,
                 remembered,
                 knowledge,
+                ...(webScope?.found.size
+                    ? { web: { links: [...webScope.found].slice(0, WEB_FOUND_KEEP) } }
+                    : {}),
                 model: modelView,
                 usage,
                 cost: costKnown ? cost : null,
@@ -455,11 +462,16 @@ export class WaveAssistantService {
         };
 
         try {
-            const [about, monitor, hints] = await Promise.all([
+            const [about, monitor, hints, webOn] = await Promise.all([
                 this.kb.aboutForPrompt().catch(() => null),
                 this.monitorSettings.get().catch(() => null),
                 this.kb.hintsFor(user.content).catch(() => null),
+                this.web.enabled().catch(() => false),
             ]);
+            if (webOn)
+                webScope = await this.web
+                    .scopeFor(conversation.uuid, user.content)
+                    .catch(() => new WaveWebScope(urlsInText(user.content)));
             const system = buildSystemPrompt({
                 language: waveLanguage(),
                 now: new Date(),
@@ -468,6 +480,7 @@ export class WaveAssistantService {
                     ? `https://${process.env.FRONT_END_DOMAIN}`
                     : null,
                 about,
+                web: webOn,
             });
             const messages = await this.history(conversation.uuid, user.uuid);
             messages.push({
@@ -478,10 +491,11 @@ export class WaveAssistantService {
                     { type: 'text', text: user.content },
                 ],
             });
-            const tools = this.tools.definitions();
+            const tools = this.tools.definitions({ web: webOn });
             const toolContext = {
                 conversationUuid: conversation.uuid,
                 conversationTitle: conversation.title,
+                web: webScope,
             };
 
             let nudges = 0;
@@ -579,7 +593,11 @@ export class WaveAssistantService {
                     });
                     if (reading && !looked.includes(outcome.label)) looked.push(outcome.label);
                     if (reading && trail.at(-1)?.text !== outcome.label)
-                        trail.push({ kind: 'look', text: outcome.label });
+                        trail.push({
+                            kind: 'look',
+                            text: outcome.label,
+                            ...(outcome.url ? { url: outcome.url } : {}),
+                        });
                     if (
                         outcome.advice &&
                         advice.length < 2 &&

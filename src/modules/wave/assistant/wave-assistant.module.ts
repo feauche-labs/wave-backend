@@ -30,10 +30,12 @@ import { WaveAssistantPanelReader } from './wave-assistant-read-panel.service';
 import { WaveAssistantToolsService } from './wave-assistant-tools.service';
 import { WaveAssistantController } from './wave-assistant.controller';
 import { WaveAssistantService } from './wave-assistant.service';
+import { WaveWebService } from './web/wave-web.service';
 
 /**
  * Wave: ассистент — только в процессе API. Читает панель через те же сервисы, что и её страницы (свои
  * экземпляры, как принято в модулях Wave), — без планировщиков, рассылок и записей; пишет только в свою базу знаний.
+ * Страницы в интернете — только читает (WaveWebService).
  */
 @Module({
     // CqrsModule — для проверки входа (JwtDefaultGuard ищет администратора через QueryBus).
@@ -48,6 +50,7 @@ import { WaveAssistantService } from './wave-assistant.service';
         WaveAssistantToolsService,
         WaveAssistantFleetReader,
         WaveAssistantPanelReader,
+        WaveWebService,
         // Чтение панели.
         ...WAVE_DNS_PROVIDERS,
         NodesSystemCacheService,

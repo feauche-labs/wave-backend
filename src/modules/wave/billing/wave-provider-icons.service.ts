@@ -1,5 +1,4 @@
 import { Prisma } from '@prisma/client';
-import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
@@ -7,6 +6,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '@common/database/prisma.service';
 
 import { tl } from '../wave-language';
+import { resolvesToPublic } from '../wave-public-address';
 
 /**
  * Wave: иконки провайдеров, как в nodeservice. Панель сама заходит на сайт провайдера, берёт <link rel="icon">
@@ -428,57 +428,6 @@ export class WaveProviderIconsService {
                         : tl('the site is unavailable', 'сайт недоступен'),
             };
         }
-    }
-}
-
-/** Литеральные адреса внутренних сетей: панель не должна ходить туда по чужой ссылке. */
-function isPrivateHost(host: string): boolean {
-    let h = host.toLowerCase().replace(/^\[|\]$/g, '');
-    if (
-        h === 'localhost' ||
-        h.endsWith('.localhost') ||
-        h.endsWith('.local') ||
-        h.endsWith('.internal')
-    ) {
-        return true;
-    }
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(h);
-    if (mapped?.[1]) h = mapped[1];
-    if (h.startsWith('::ffff:')) return true;
-    const version = isIP(h);
-    if (version === 4) {
-        const [a, b] = h.split('.').map(Number) as [number, number];
-        return (
-            a === 10 ||
-            a === 127 ||
-            a === 0 ||
-            (a === 169 && b === 254) ||
-            (a === 172 && b >= 16 && b <= 31) ||
-            (a === 192 && b === 168) ||
-            (a === 100 && b >= 64 && b <= 127)
-        );
-    }
-    if (version === 6) {
-        return (
-            h === '::' ||
-            h === '::1' ||
-            h.startsWith('fc') ||
-            h.startsWith('fd') ||
-            h.startsWith('fe80')
-        );
-    }
-    return false;
-}
-
-/** Каждый ответ DNS должен быть публичным: имя, ведущее на 10.0.0.1, не пройдёт. */
-async function resolvesToPublic(host: string): Promise<boolean> {
-    if (isPrivateHost(host)) return false;
-    if (isIP(host.replace(/^\[|\]$/g, ''))) return true;
-    try {
-        const addresses = await lookup(host, { all: true, verbatim: true });
-        return addresses.length > 0 && addresses.every((item) => !isPrivateHost(item.address));
-    } catch {
-        return false;
     }
 }
 

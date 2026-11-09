@@ -36,6 +36,8 @@ export interface IAssistantContext {
 export interface IAssistantTrailItem {
     kind: 'look' | 'say';
     text: string;
+    /** Открытая страница в интернете — ссылкой. */
+    url?: string;
 }
 
 export interface IAssistantMessageExtra {
@@ -50,6 +52,8 @@ export interface IAssistantMessageExtra {
     remembered?: IAssistantRemembered[];
     /** Что записал в базу знаний (с 09.11.2026). */
     knowledge?: IAssistantKnowledgeWrite[];
+    /** Ссылки со страниц, открытых в этом ответе: по ним можно идти и в следующих вопросах беседы. */
+    web?: { links: string[] };
     model?: (IAssistantModelRef & { label: string; via: string }) | null;
     usage?: ILlmUsage | null;
     /** Стоимость ответа; estimate — посчитана по цене модели, а не сообщена провайдером. */
