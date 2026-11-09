@@ -13,13 +13,13 @@ import { PrismaService } from '@common/database/prisma.service';
 
 import { WaveMonitorSettingsService } from '../monitor/wave-monitor-settings.service';
 import { tl, waveLanguage } from '../wave-language';
+import { WaveKbService } from './knowledge/wave-kb.service';
 import { emptyUsage, ILlmMessage, ILlmUsage, LlmError, TLlmBlock } from './llm/llm.types';
 import { costFromPrice } from './wave-assistant-catalog.service';
 import {
     IResolvedModel,
     WaveAssistantConnectionsService,
 } from './wave-assistant-connections.service';
-import { WaveAssistantMemoryService } from './wave-assistant-memory.service';
 import { WaveAssistantToolsService } from './wave-assistant-tools.service';
 import { llmErrorText } from './wave-assistant.errors';
 import { buildSystemPrompt } from './wave-assistant.prompt';
@@ -30,6 +30,7 @@ import {
     IAssistantConversationView,
     IAssistantMessageExtra,
     IAssistantMessageView,
+    IAssistantKnowledgeWrite,
     IAssistantRemembered,
     IAssistantTrailItem,
     TAssistantTurnEvent,
@@ -105,7 +106,7 @@ export class WaveAssistantService {
     constructor(
         private readonly prisma: PrismaService,
         private readonly connections: WaveAssistantConnectionsService,
-        private readonly memory: WaveAssistantMemoryService,
+        private readonly kb: WaveKbService,
         private readonly tools: WaveAssistantToolsService,
         private readonly monitorSettings: WaveMonitorSettingsService,
     ) {}
@@ -403,6 +404,7 @@ export class WaveAssistantService {
         const requestIds: string[] = [];
         const advice: IAssistantAdvice[] = [];
         const remembered: IAssistantRemembered[] = [];
+        const knowledge: IAssistantKnowledgeWrite[] = [];
         let roundText = '';
         let answer = '';
         const modelView = {
@@ -424,6 +426,7 @@ export class WaveAssistantService {
                 looked,
                 advice,
                 remembered,
+                knowledge,
                 model: modelView,
                 usage,
                 cost: costKnown ? cost : null,
@@ -452,9 +455,10 @@ export class WaveAssistantService {
         };
 
         try {
-            const [memory, monitor] = await Promise.all([
-                this.memory.forPrompt(),
+            const [about, monitor, hints] = await Promise.all([
+                this.kb.aboutForPrompt().catch(() => null),
                 this.monitorSettings.get().catch(() => null),
+                this.kb.hintsFor(user.content).catch(() => null),
             ]);
             const system = buildSystemPrompt({
                 language: waveLanguage(),
@@ -463,13 +467,14 @@ export class WaveAssistantService {
                 panelUrl: process.env.FRONT_END_DOMAIN
                     ? `https://${process.env.FRONT_END_DOMAIN}`
                     : null,
-                memory,
+                about,
             });
             const messages = await this.history(conversation.uuid, user.uuid);
             messages.push({
                 role: 'user',
                 content: [
                     ...(brief ? [{ type: 'text' as const, text: brief }] : []),
+                    ...(hints ? [{ type: 'text' as const, text: hints }] : []),
                     { type: 'text', text: user.content },
                 ],
             });
@@ -587,6 +592,10 @@ export class WaveAssistantService {
                         remembered.push(outcome.remembered);
                         this.emit(turn, { type: 'remembered', remembered: outcome.remembered });
                     }
+                    if (outcome.knowledge) {
+                        knowledge.push(outcome.knowledge);
+                        this.emit(turn, { type: 'knowledge', knowledge: outcome.knowledge });
+                    }
                     results.push({
                         type: 'tool_result',
                         toolUseId: use.id,
@@ -679,7 +688,7 @@ export class WaveAssistantService {
     }
 }
 
-const NOT_READING = new Set(['recommend_check', 'remember']);
+const NOT_READING = new Set(['recommend_check', 'remember', 'add_terms', 'save_article']);
 
 /** Когда спрашивать точную стоимость после ответа (всего ~45 с; панель перечитывает беседу в те же сроки). */
 const SETTLE_WAITS_MS = [1500, 3500, 10_000, 30_000];

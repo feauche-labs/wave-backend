@@ -1,15 +1,21 @@
 import { Injectable, Logger } from '@nestjs/common';
 
+import { WaveKbService } from './knowledge/wave-kb.service';
 import { ILlmTool, TRUNCATED_INPUT } from './llm/llm.types';
-import { WaveAssistantMemoryService } from './wave-assistant-memory.service';
 import { WaveAssistantFleetReader } from './wave-assistant-read-fleet.service';
 import { WaveAssistantPanelReader } from './wave-assistant-read-panel.service';
 import { toolJson } from './wave-assistant.sanitize';
-import { IAssistantAdvice, IAssistantRemembered, TAssistantCheck } from './wave-assistant.types';
+import {
+    IAssistantAdvice,
+    IAssistantKnowledgeWrite,
+    IAssistantRemembered,
+    TAssistantCheck,
+} from './wave-assistant.types';
 
 /**
- * Инструменты ассистента. Сейчас все — чтение (kind: read); единственная запись — своя память. На будущее
- * (действия вроде «установить ноду на сервер») у инструмента будет kind: action и своё право в настройках.
+ * Инструменты ассистента. Панель — только чтение (kind: read); пишет он только в базу знаний (kind: memory):
+ * строку в «О вашей панели», слова в словарь, статью по просьбе владельца. На будущее (действия вроде «установить
+ * ноду на сервер») у инструмента будет kind: action и своё право в настройках.
  */
 export type TToolKind = 'action' | 'memory' | 'read';
 
@@ -30,6 +36,7 @@ export interface IToolOutcome {
     label: string;
     advice?: IAssistantAdvice;
     remembered?: IAssistantRemembered;
+    knowledge?: IAssistantKnowledgeWrite;
     error?: boolean;
 }
 
@@ -204,16 +211,77 @@ const TOOLS: IToolDefinition[] = [
         ),
     },
     {
+        name: 'search_knowledge',
+        kind: 'read',
+        description:
+            'Поиск по базе знаний владельца: статьи (инструкции, разборы, решения — номер, заголовок, кусок текста) и словарь (его слова и сокращения с пояснением). query — слова по теме. Целиком статью читай read_article.',
+        parameters: object({ query: { type: 'string', description: 'Слова по теме' } }, ['query']),
+    },
+    {
+        name: 'read_article',
+        kind: 'read',
+        description:
+            'Статья базы знаний целиком. id — номер из выдачи (8 знаков) или точный заголовок.',
+        parameters: object(
+            { id: { type: 'string', description: 'Номер статьи или её заголовок' } },
+            ['id'],
+        ),
+    },
+    {
         name: 'remember',
         kind: 'memory',
         description:
-            'Записать в свою память то, что владелец сам объяснил: значение его слова или сокращения, факт о его панели (аренда, как называет ноды, договорённость). Только со слов владельца. id — поправить уже записанное (номер из списка памяти) вместо новой записи.',
+            'Записать строкой в конец статьи «О вашей панели» то, что владелец сам объяснил о себе и своей панели: как он называет ноды, договорённости, аренда и оплаты вне панели. Только со слов владельца. replace — текст прежней строки, если поправляешь её.',
         parameters: object(
             {
                 text: { type: 'string', description: 'Одна короткая законченная мысль' },
-                id: { type: 'string', description: 'Номер записи, если правим её' },
+                replace: { type: 'string', description: 'Прежняя строка, если правим её' },
             },
             ['text'],
+        ),
+    },
+    {
+        name: 'add_terms',
+        kind: 'memory',
+        description:
+            'Добавить в словарь владельца слова и сокращения с пояснением простыми словами — когда объяснил новое для владельца слово или владелец объяснил своё. Повторы инструмент пропускает сам; update: true — заменить пояснение уже записанного слова, если оно неверно. До 20 слов за вызов.',
+        parameters: object(
+            {
+                terms: {
+                    type: 'array',
+                    items: {
+                        type: 'object',
+                        properties: {
+                            term: { type: 'string', description: 'Слово или сокращение' },
+                            aliases: {
+                                type: 'array',
+                                items: { type: 'string' },
+                                description: 'Другие названия и сокращения',
+                            },
+                            explain: { type: 'string', description: 'Пояснение в 1–2 предложения' },
+                            update: { type: 'boolean' },
+                        },
+                        required: ['term', 'explain'],
+                        additionalProperties: false,
+                    },
+                },
+            },
+            ['terms'],
+        ),
+    },
+    {
+        name: 'save_article',
+        kind: 'memory',
+        description:
+            'Сохранить статью в базу знаний — только когда владелец просит сохранить инструкцию, разбор или решение. content — Markdown для владельца: вступление, разделы ##, шаги, команды блоком ```bash, «> [!WARNING]» и «> [!TIP]». Дополнить или исправить статью — id и ПОЛНЫЙ новый текст (сначала прочитай её read_article).',
+        parameters: object(
+            {
+                title: { type: 'string', description: 'Короткий заголовок' },
+                content: { type: 'string', description: 'Текст статьи в Markdown' },
+                tags: { type: 'array', items: { type: 'string' }, description: 'До 5 тегов' },
+                id: { type: 'string', description: 'Номер статьи, если дополняем её' },
+            },
+            ['title', 'content'],
         ),
     },
 ];
@@ -247,10 +315,10 @@ export class WaveAssistantToolsService {
     constructor(
         private readonly fleet: WaveAssistantFleetReader,
         private readonly panel: WaveAssistantPanelReader,
-        private readonly memory: WaveAssistantMemoryService,
+        private readonly kb: WaveKbService,
     ) {}
 
-    /** Инструменты для модели; действий пока нет — только чтение и своя память. */
+    /** Инструменты для модели; действий пока нет — только чтение и запись в базу знаний. */
     public definitions(): ILlmTool[] {
         return TOOLS.filter((tool) => tool.kind !== 'action').map(
             ({ kind: _kind, ...tool }) => tool,
@@ -293,8 +361,20 @@ export class WaveAssistantToolsService {
                 return 'Пользователи';
             case 'recommend_check':
                 return 'Совет проверки';
+            case 'search_knowledge': {
+                const query = str(input.query)?.replace(/\s+/g, ' ');
+                return query
+                    ? `База знаний: «${query.length > 60 ? `${query.slice(0, 60)}…` : query}»`
+                    : 'База знаний';
+            }
+            case 'read_article':
+                return `Статья «${str(input.id) ?? '?'}»`;
             case 'remember':
-                return 'Память';
+                return 'О вашей панели';
+            case 'add_terms':
+                return 'Словарь';
+            case 'save_article':
+                return 'База знаний';
             default:
                 return name;
         }
@@ -420,8 +500,19 @@ export class WaveAssistantToolsService {
                 }
                 case 'recommend_check':
                     return this.recommend(input, label);
+                case 'search_knowledge':
+                    return {
+                        label,
+                        content: toolJson(await this.kb.search(str(input.query) ?? '')),
+                    };
+                case 'read_article':
+                    return this.readArticle(input, label);
                 case 'remember':
-                    return this.remember(input, context, label);
+                    return this.remember(input, label);
+                case 'add_terms':
+                    return this.addTerms(input, context, label);
+                case 'save_article':
+                    return this.saveArticle(input, context, label);
                 default:
                     return {
                         label,
@@ -491,26 +582,138 @@ export class WaveAssistantToolsService {
         };
     }
 
-    private async remember(
+    private async readArticle(
+        input: Record<string, unknown>,
+        label: string,
+    ): Promise<IToolOutcome> {
+        const id = str(input.id);
+        const row = id ? await this.kb.find(id).catch(() => null) : null;
+        if (!row)
+            return {
+                label,
+                error: true,
+                content: 'Такой статьи нет. Найдите её через search_knowledge.',
+            };
+        const limit = 12_000;
+        return {
+            label: `Статья «${row.title}»`,
+            content: toolJson({
+                id: row.uuid.slice(0, 8),
+                title: row.title,
+                tags: row.tags,
+                archived: row.archived || undefined,
+                updatedAt: row.updatedAt.toISOString(),
+                writtenBy: row.editedBy,
+                content:
+                    row.content.length > limit
+                        ? `${row.content.slice(0, limit)}\n… (дальше обрезано)`
+                        : row.content,
+            }),
+        };
+    }
+
+    private async remember(input: Record<string, unknown>, label: string): Promise<IToolOutcome> {
+        const text = str(input.text);
+        if (!text) return { label, error: true, content: 'Пустая запись — нечего запоминать.' };
+        const saved = await this.kb.remember(text, {
+            editor: 'assistant',
+            replace: str(input.replace),
+        });
+        return {
+            label,
+            remembered: { uuid: saved.article.uuid, text: saved.text },
+            content: saved.changed
+                ? 'Записано в «О вашей панели». Владелец увидит «Запомнил: …» под ответом.'
+                : 'Такая строка в «О вашей панели» уже есть — ничего не добавлено.',
+        };
+    }
+
+    private async addTerms(
         input: Record<string, unknown>,
         context: IToolContext,
         label: string,
     ): Promise<IToolOutcome> {
-        const text = str(input.text);
-        if (!text) return { label, error: true, content: 'Пустая запись — нечего запоминать.' };
-        const id = str(input.id);
-        const saved = id
-            ? await this.memory.update(id, text, 'assistant')
-            : await this.memory.add({
-                  text,
-                  author: 'assistant',
-                  conversationUuid: context.conversationUuid,
-                  conversationTitle: context.conversationTitle,
-              });
+        const items = (Array.isArray(input.terms) ? input.terms : [])
+            .map((raw) => {
+                const item = (raw ?? {}) as Record<string, unknown>;
+                return {
+                    title: str(item.term) ?? '',
+                    text: str(item.explain) ?? '',
+                    aliases: Array.isArray(item.aliases)
+                        ? item.aliases.filter((alias): alias is string => typeof alias === 'string')
+                        : [],
+                    update: item.update === true,
+                };
+            })
+            .filter((item) => item.title && item.text)
+            .slice(0, 20);
+        if (!items.length) return { label, error: true, content: 'Нет слов для словаря.' };
+        const result = await this.kb.addTerms(items, {
+            conversationUuid: context.conversationUuid,
+            conversationTitle: context.conversationTitle,
+        });
+        const words = [...result.added, ...result.updated];
         return {
             label,
-            remembered: { uuid: saved.uuid, text: saved.text },
-            content: `Записано в память (${saved.uuid.slice(0, 8)}). Владелец увидит «Запомнил: …» под ответом.`,
+            ...(words.length ? { knowledge: { kind: 'terms' as const, words } } : {}),
+            content: [
+                `Словарь: добавлено ${result.added.length}, пояснений заменено ${result.updated.length}.`,
+                result.skipped.length
+                    ? `Уже были, пропущены: ${result.skipped.slice(0, 20).join(', ')}.`
+                    : '',
+            ]
+                .filter(Boolean)
+                .join(' '),
+        };
+    }
+
+    private async saveArticle(
+        input: Record<string, unknown>,
+        context: IToolContext,
+        label: string,
+    ): Promise<IToolOutcome> {
+        const title = str(input.title);
+        const content = typeof input.content === 'string' ? input.content.trim() : '';
+        if (!title || !content)
+            return { label, error: true, content: 'Нужны заголовок и текст статьи.' };
+        const tags = Array.isArray(input.tags)
+            ? input.tags.filter((tag): tag is string => typeof tag === 'string').slice(0, 5)
+            : [];
+        const id = str(input.id);
+        if (id) {
+            const row = await this.kb.find(id).catch(() => null);
+            if (!row)
+                return {
+                    label,
+                    error: true,
+                    content: 'Статьи с таким номером нет — проверьте номер через search_knowledge.',
+                };
+            if (row.kind === 'about')
+                return {
+                    label,
+                    error: true,
+                    content:
+                        '«О вашей панели» пишет владелец. Записать то, что он объяснил, — remember (строка в конец статьи).',
+                };
+            const saved = await this.kb.update(
+                row.uuid,
+                { content, ...(tags.length ? { tags } : {}), title },
+                'assistant',
+            );
+            return {
+                label,
+                knowledge: { kind: 'article', uuid: saved.uuid, title: saved.title, updated: true },
+                content: `Статья «${saved.title}» дополнена (прежний текст сохранён в её истории). Владелец увидит ссылку под ответом.`,
+            };
+        }
+        const saved = await this.kb.create({ title, content, tags }, 'assistant', {
+            conversationUuid: context.conversationUuid,
+            conversationTitle: context.conversationTitle,
+        });
+        return {
+            label,
+            knowledge: { kind: 'article', uuid: saved.uuid, title: saved.title, updated: false },
+            content: `Статья «${saved.title}» сохранена в базе знаний (номер ${saved.uuid.slice(0, 8)}). Владелец увидит ссылку под ответом.`,
         };
     }
 

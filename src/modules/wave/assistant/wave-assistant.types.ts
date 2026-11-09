@@ -14,10 +14,16 @@ export interface IAssistantAdvice {
     reason: string;
 }
 
+/** Строка, которую ассистент дописал в «О вашей панели» (uuid — этой статьи). */
 export interface IAssistantRemembered {
     uuid: string;
     text: string;
 }
+
+/** Что ассистент записал в базу знаний: статью (новую или дополненную) или слова в словарь. */
+export type IAssistantKnowledgeWrite =
+    | { kind: 'article'; uuid: string; title: string; updated: boolean }
+    | { kind: 'terms'; words: string[] };
 
 export interface IAssistantContext {
     kind: 'event' | 'node';
@@ -42,6 +48,8 @@ export interface IAssistantMessageExtra {
     looked?: string[];
     advice?: IAssistantAdvice[];
     remembered?: IAssistantRemembered[];
+    /** Что записал в базу знаний (с 09.11.2026). */
+    knowledge?: IAssistantKnowledgeWrite[];
     model?: (IAssistantModelRef & { label: string; via: string }) | null;
     usage?: ILlmUsage | null;
     /** Стоимость ответа; estimate — посчитана по цене модели, а не сообщена провайдером. */
@@ -87,5 +95,6 @@ export type TAssistantTurnEvent =
     | { type: 'interim' }
     | { type: 'advice'; advice: IAssistantAdvice }
     | { type: 'remembered'; remembered: IAssistantRemembered }
+    | { type: 'knowledge'; knowledge: IAssistantKnowledgeWrite }
     | { type: 'done'; message: IAssistantMessageView }
     | { type: 'error'; message: string; saved: IAssistantMessageView | null };

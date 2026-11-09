@@ -256,18 +256,53 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
     },
     {
         method: 'POST',
-        path: /^\/api\/wave\/assistant\/memory$/,
-        action: 'Added a note to the assistant memory',
+        path: /^\/api\/wave\/assistant\/knowledge\/articles$/,
+        action: 'Created a knowledge base article',
     },
     {
-        method: 'PATCH',
-        path: /^\/api\/wave\/assistant\/memory\/[^/]+$/,
-        action: 'Changed a note in the assistant memory',
+        method: 'PUT',
+        path: /^\/api\/wave\/assistant\/knowledge\/articles\/[^/]+$/,
+        action: 'Changed a knowledge base article',
     },
     {
         method: 'DELETE',
-        path: /^\/api\/wave\/assistant\/memory\/[^/]+$/,
-        action: 'Deleted a note from the assistant memory',
+        path: /^\/api\/wave\/assistant\/knowledge\/articles\/[^/]+$/,
+        action: 'Deleted a knowledge base article',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/assistant\/knowledge\/articles\/[^/]+\/versions\/[^/]+\/revert$/,
+        action: 'Restored an earlier version of a knowledge base article',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/assistant\/knowledge\/about\/remember$/,
+        action: 'Changed a line in «About your panel»',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/assistant\/knowledge\/about\/forget$/,
+        action: 'Removed a line from «About your panel»',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/assistant\/knowledge\/terms$/,
+        action: 'Added a word to the assistant dictionary',
+    },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/assistant\/knowledge\/terms\/[^/]+$/,
+        action: 'Changed a word in the assistant dictionary',
+    },
+    {
+        method: 'DELETE',
+        path: /^\/api\/wave\/assistant\/knowledge\/terms\/[^/]+$/,
+        action: 'Deleted a word from the assistant dictionary',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/assistant\/knowledge\/import$/,
+        action: 'Imported the nodeservice dictionary into the knowledge base',
     },
     {
         method: 'DELETE',

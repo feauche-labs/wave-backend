@@ -20,10 +20,11 @@ import { WaveScenarioRunsService } from '../scenarios/wave-scenario-runs.service
 import { WaveScenarioSettingsService } from '../scenarios/wave-scenario-settings.service';
 import { WaveStatsService } from '../stats/wave-stats.service';
 import { WaveEnvService } from '../wave-env.service';
+import { WaveKbController } from './knowledge/wave-kb.controller';
+import { WaveKbService } from './knowledge/wave-kb.service';
 import { WaveAssistantCatalogService } from './wave-assistant-catalog.service';
 import { WaveAssistantChatgptService } from './wave-assistant-chatgpt.service';
 import { WaveAssistantConnectionsService } from './wave-assistant-connections.service';
-import { WaveAssistantMemoryService } from './wave-assistant-memory.service';
 import { WaveAssistantFleetReader } from './wave-assistant-read-fleet.service';
 import { WaveAssistantPanelReader } from './wave-assistant-read-panel.service';
 import { WaveAssistantToolsService } from './wave-assistant-tools.service';
@@ -32,18 +33,18 @@ import { WaveAssistantService } from './wave-assistant.service';
 
 /**
  * Wave: ассистент — только в процессе API. Читает панель через те же сервисы, что и её страницы (свои
- * экземпляры, как принято в модулях Wave), — без планировщиков, рассылок и записей.
+ * экземпляры, как принято в модулях Wave), — без планировщиков, рассылок и записей; пишет только в свою базу знаний.
  */
 @Module({
     // CqrsModule — для проверки входа (JwtDefaultGuard ищет администратора через QueryBus).
     imports: [CqrsModule, WaveBillingModule],
-    controllers: [WaveAssistantController],
+    controllers: [WaveAssistantController, WaveKbController],
     providers: [
         WaveAssistantService,
         WaveAssistantConnectionsService,
         WaveAssistantCatalogService,
         WaveAssistantChatgptService,
-        WaveAssistantMemoryService,
+        WaveKbService,
         WaveAssistantToolsService,
         WaveAssistantFleetReader,
         WaveAssistantPanelReader,

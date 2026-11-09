@@ -35,7 +35,6 @@ import {
     TYPED_MODELS_MAX,
     WaveAssistantConnectionsService,
 } from './wave-assistant-connections.service';
-import { MEMORY_TEXT_MAX, WaveAssistantMemoryService } from './wave-assistant-memory.service';
 import {
     ASSISTANT_PROVIDERS,
     isAssistantProvider,
@@ -68,12 +67,6 @@ const testSchema = z.object({
 const modelsSchema = z.object({ key: z.string().max(600).optional() });
 const finishSchema = z.object({ loginId: z.string().uuid(), url: z.string().min(4).max(8000) });
 const metaSchema = z.object({ title: z.string().max(200).optional(), model: modelRef.optional() });
-const memorySchema = z.object({
-    text: z
-        .string()
-        .min(1)
-        .max(MEMORY_TEXT_MAX + 100),
-});
 
 function parse<T extends z.ZodType>(schema: T, body: unknown): z.infer<T> {
     const result = schema.safeParse(body ?? {});
@@ -94,7 +87,7 @@ function providerOf(name: string): TAssistantProvider {
     return name;
 }
 
-/** Wave: ассистент — беседы, подключения провайдеров, память. Только для администратора панели. */
+/** Wave: ассистент — беседы и подключения провайдеров (база знаний — WaveKbController). Только для администратора панели. */
 @ApiExcludeController()
 @Roles(ROLE.ADMIN)
 @UseGuards(JwtDefaultGuard, RolesGuard)
@@ -105,7 +98,6 @@ export class WaveAssistantController {
         private readonly assistant: WaveAssistantService,
         private readonly connections: WaveAssistantConnectionsService,
         private readonly chatgpt: WaveAssistantChatgptService,
-        private readonly memory: WaveAssistantMemoryService,
     ) {}
 
     // ── Подключения ──
@@ -307,38 +299,5 @@ export class WaveAssistantController {
             clearInterval(ping);
             unsubscribe();
         });
-    }
-
-    // ── Память ──
-
-    @Get('memory')
-    @HttpCode(HttpStatus.OK)
-    async memoryList() {
-        return { response: { items: await this.memory.list() } };
-    }
-
-    @Post('memory')
-    @HttpCode(HttpStatus.OK)
-    async memoryAdd(@Body() body: unknown) {
-        const item = await this.memory.add({
-            text: parse(memorySchema, body).text,
-            author: 'owner',
-        });
-        return { response: { ...item, title: item.text } };
-    }
-
-    @Patch('memory/:uuid')
-    @HttpCode(HttpStatus.OK)
-    async memoryUpdate(@Param('uuid', ParseUUIDPipe) uuid: string, @Body() body: unknown) {
-        const item = await this.memory.update(uuid, parse(memorySchema, body).text, 'owner');
-        return { response: { ...item, title: item.text } };
-    }
-
-    @Delete('memory/:uuid')
-    @HttpCode(HttpStatus.OK)
-    async memoryRemove(@Param('uuid', ParseUUIDPipe) uuid: string) {
-        const item = await this.memory.find(uuid);
-        await this.memory.remove(uuid);
-        return { response: { removed: true, title: item.text } };
     }
 }

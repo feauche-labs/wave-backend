@@ -1118,7 +1118,7 @@ model WaveAssistantConversation {
 }
 
 /// Wave: сообщения бесед ассистента. extra — откуда задан вопрос, что ассистент посмотрел, советы проверок,
-/// что записал в память, какая модель ответила и во что обошлось.
+/// что записал в базу знаний, какая модель ответила и во что обошлось.
 model WaveAssistantMessage {
   uuid             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   conversationUuid String   @map("conversation_uuid") @db.Uuid
@@ -1134,18 +1134,66 @@ model WaveAssistantMessage {
   @@map("wave_assistant_messages")
 }
 
-/// Wave: память ассистента — пояснения терминов и заметки о панели; пишет сам ассистент (со слов владельца) и владелец.
-model WaveAssistantMemory {
+/// Wave: база знаний ассистента — статьи свободным текстом (Markdown): инструкции, разборы, решения. kind = about —
+/// закреплённая статья «О вашей панели»: ассистент читает её в каждой беседе и дописывает в конец запомненное со слов
+/// владельца. Пишут владелец и ассистент (по просьбе владельца), часть перенесена из nodeservice.
+model WaveKbArticle {
   uuid              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  text              String
-  /// assistant | owner
-  author            String
-  /// Из какой беседы (название — на момент записи: беседу могут удалить).
+  /// article | about
+  kind              String   @default("article")
+  title             String
+  content           String   @default("")
+  tags              String[] @default([])
+  /// Кто написал статью: owner | assistant | import
+  source            String   @default("owner")
+  /// Кто правил последним: owner | assistant | import
+  editedBy          String   @default("owner") @map("edited_by")
+  archived          Boolean  @default(false)
+  /// Беседа, после которой ассистент записал статью (название — на момент записи: беседу могут удалить).
   conversationUuid  String?  @map("conversation_uuid") @db.Uuid
   conversationTitle String?  @map("conversation_title")
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @default(now()) @updatedAt @map("updated_at")
 
-  @@index([createdAt])
-  @@map("wave_assistant_memory")
+  versions WaveKbArticleVersion[]
+
+  @@index([kind, archived, updatedAt])
+  @@map("wave_kb_articles")
+}
+
+/// Wave: прежние версии статьи — снимок перед каждой правкой, чтобы вернуть.
+model WaveKbArticleVersion {
+  uuid        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  articleUuid String   @map("article_uuid") @db.Uuid
+  title       String
+  content     String
+  tags        String[] @default([])
+  /// Кто написал эту версию: owner | assistant | import
+  editedBy    String   @map("edited_by")
+  /// Когда эта версия была записана (а не когда её сменили).
+  savedAt     DateTime @map("saved_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  article WaveKbArticle @relation(fields: [articleUuid], references: [uuid], onDelete: Cascade)
+
+  @@index([articleUuid, createdAt])
+  @@map("wave_kb_article_versions")
+}
+
+/// Wave: словарь ассистента — слова и сокращения владельца с пояснением простыми словами.
+model WaveKbTerm {
+  uuid              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  title             String
+  /// Другие названия и сокращения — по ним слово тоже находится.
+  aliases           String[] @default([])
+  text              String
+  /// owner | assistant | import
+  source            String   @default("owner")
+  conversationUuid  String?  @map("conversation_uuid") @db.Uuid
+  conversationTitle String?  @map("conversation_title")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@index([title])
+  @@map("wave_kb_terms")
 }
