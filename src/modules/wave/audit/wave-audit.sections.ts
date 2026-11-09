@@ -33,7 +33,12 @@ export const WAVE_AUDIT_SECTIONS = [
     { key: 'events', prefixes: ['/api/wave/incidents', '/api/wave/monitoring'] },
     {
         key: 'settings',
-        prefixes: ['/api/wave/settings', '/api/wave/setup', '/api/remnawave-settings'],
+        prefixes: [
+            '/api/wave/settings',
+            '/api/wave/setup',
+            '/api/remnawave-settings',
+            '/api/wave/assistant',
+        ],
     },
 ] as const;
 

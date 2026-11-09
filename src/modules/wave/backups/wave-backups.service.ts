@@ -983,6 +983,33 @@ export class WaveBackupsService {
                         );
                     }
                 }
+                // Ключи и вход подписки ассистента — тоже ключом этой панели; не расшифровался — провайдер отключается.
+                const assistant = await tx.$queryRawUnsafe<{ value: unknown }[]>(
+                    `SELECT value FROM wave_settings WHERE key = 'assistant:providers'`,
+                );
+                const stored = assistant[0]?.value as
+                    | { providers?: Record<string, { secret?: { enc?: unknown } }> }
+                    | undefined;
+                if (stored?.providers) {
+                    for (const [name, provider] of Object.entries(stored.providers)) {
+                        const enc = provider?.secret?.enc;
+                        try {
+                            if (typeof enc !== 'string') throw new Error('no secret');
+                            provider.secret = {
+                                enc: encryptWaveSecret(
+                                    decryptWaveSecret(enc, foreignSecret),
+                                    this.appSecret,
+                                ),
+                            };
+                        } catch {
+                            delete stored.providers[name];
+                        }
+                    }
+                    await tx.$executeRawUnsafe(
+                        `UPDATE wave_settings SET value = $1::jsonb WHERE key = 'assistant:providers'`,
+                        JSON.stringify(stored),
+                    );
+                }
             });
         });
     }

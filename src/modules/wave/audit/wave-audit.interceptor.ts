@@ -234,6 +234,46 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
         path: /^\/api\/wave\/billing\/providers\/[^/]+\/icon$/,
         action: 'Updated a provider icon',
     },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/assistant\/providers\/[^/]+$/,
+        action: 'Connected an assistant provider',
+    },
+    {
+        method: 'DELETE',
+        path: /^\/api\/wave\/assistant\/providers\/[^/]+$/,
+        action: 'Disconnected an assistant provider',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/assistant\/chatgpt\/finish$/,
+        action: 'Connected the ChatGPT subscription to the assistant',
+    },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/assistant\/default-model$/,
+        action: 'Changed the assistant default model',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/assistant\/memory$/,
+        action: 'Added a note to the assistant memory',
+    },
+    {
+        method: 'PATCH',
+        path: /^\/api\/wave\/assistant\/memory\/[^/]+$/,
+        action: 'Changed a note in the assistant memory',
+    },
+    {
+        method: 'DELETE',
+        path: /^\/api\/wave\/assistant\/memory\/[^/]+$/,
+        action: 'Deleted a note from the assistant memory',
+    },
+    {
+        method: 'DELETE',
+        path: /^\/api\/wave\/assistant\/conversations\/[^/]+$/,
+        action: 'Deleted an assistant conversation',
+    },
 ];
 
 /** Шумные запросы, которые действиями не являются. */
@@ -257,7 +297,13 @@ const SKIP = [
     /^\/api\/wave\/integrations\/bschecker\/preview$/,
     /^\/api\/wave\/integrations\/bschecker\/(rentals|ws)\/[^/]+\/changes$/,
     /^\/api\/wave\/integrations\/bschecker\/ws\/[^/]+\/verify$/,
-    /^\/api\/wave\/integrations\/bschecker\/rentals\/[^/]+\/check$/,
+    /^\/api\/wave\/integrations\/bschecker\/rentals\/[^/]+\/check$/, // Ассистент: вопросы, остановка ответа, проверка ключа и списки моделей, начало входа ChatGPT, переименование
+    // и смена модели беседы — ничего в панели не меняют (вопросы хранятся в самих беседах).
+    /^\/api\/wave\/assistant\/chat$/,
+    /^\/api\/wave\/assistant\/turns\/[^/]+\/stop$/,
+    /^\/api\/wave\/assistant\/providers\/[^/]+\/(test|models)$/,
+    /^\/api\/wave\/assistant\/chatgpt\/start$/,
+    /^\/api\/wave\/assistant\/conversations\/[^/]+\/meta$/,
 ];
 
 /**

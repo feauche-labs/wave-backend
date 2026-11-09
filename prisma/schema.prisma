@@ -1102,3 +1102,50 @@ model WaveDomainEvent {
   @@index([createdAt])
   @@map("wave_domain_events")
 }
+
+/// Wave: беседы ассистента. model — с какой моделью идёт беседа { provider, model }; новая — с модели по умолчанию.
+model WaveAssistantConversation {
+  uuid      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  title     String
+  model     Json?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at")
+
+  messages WaveAssistantMessage[]
+
+  @@index([updatedAt])
+  @@map("wave_assistant_conversations")
+}
+
+/// Wave: сообщения бесед ассистента. extra — откуда задан вопрос, что ассистент посмотрел, советы проверок,
+/// что записал в память, какая модель ответила и во что обошлось.
+model WaveAssistantMessage {
+  uuid             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  conversationUuid String   @map("conversation_uuid") @db.Uuid
+  /// user | assistant
+  role             String
+  content          String
+  extra            Json     @default("{}")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  conversation WaveAssistantConversation @relation(fields: [conversationUuid], references: [uuid], onDelete: Cascade)
+
+  @@index([conversationUuid, createdAt])
+  @@map("wave_assistant_messages")
+}
+
+/// Wave: память ассистента — пояснения терминов и заметки о панели; пишет сам ассистент (со слов владельца) и владелец.
+model WaveAssistantMemory {
+  uuid              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  text              String
+  /// assistant | owner
+  author            String
+  /// Из какой беседы (название — на момент записи: беседу могут удалить).
+  conversationUuid  String?  @map("conversation_uuid") @db.Uuid
+  conversationTitle String?  @map("conversation_title")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @default(now()) @updatedAt @map("updated_at")
+
+  @@index([createdAt])
+  @@map("wave_assistant_memory")
+}

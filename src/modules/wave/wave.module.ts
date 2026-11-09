@@ -2,6 +2,7 @@ import { MiddlewareConsumer, Module, NestModule, RequestMethod } from '@nestjs/c
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { CqrsModule } from '@nestjs/cqrs';
 
+import { WaveAssistantModule } from './assistant/wave-assistant.module';
 import { WaveAuditInterceptor } from './audit/wave-audit.interceptor';
 import { WaveAuditService } from './audit/wave-audit.service';
 import { WaveBackupsModule } from './backups/wave-backups.module';
@@ -23,6 +24,7 @@ import { WaveService } from './wave.service';
     // CqrsModule — для проверки входа (JwtDefaultGuard ищет администратора через QueryBus).
     imports: [
         CqrsModule,
+        WaveAssistantModule,
         WaveBackupsModule,
         WaveBillingModule,
         WaveDomainsModule,
