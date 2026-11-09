@@ -477,7 +477,7 @@ export class WaveAssistantConnectionsService {
                         throw new BadRequestException(
                             llmErrorText(error, PROVIDER_INFO[provider].name, model),
                         );
-                    next.protocols[model] = preferredProtocol(model);
+                    next.protocols[model] = preferredProtocol(model, provider);
                 }
             }
             next.models = models;
@@ -604,8 +604,13 @@ export class WaveAssistantConnectionsService {
         model: string,
         wallet: boolean,
     ): Promise<{ protocol: TGatewayProtocol; tools: boolean }> {
+        // Claude — сначала форматом Anthropic (у GPTunnel — сначала обычным путём, там приходит стоимость).
         const order: TGatewayProtocol[] =
-            preferredProtocol(model) === 'anthropic' ? ['anthropic', 'chat'] : ['chat'];
+            preferredProtocol(model, provider) === 'anthropic'
+                ? ['anthropic', 'chat']
+                : /claude/i.test(model)
+                  ? ['chat', 'anthropic']
+                  : ['chat'];
         let last: unknown = null;
         for (const protocol of order) {
             try {
@@ -739,14 +744,20 @@ export class WaveAssistantConnectionsService {
             ? (usage: Parameters<typeof costFromPrice>[0]) => costFromPrice(usage, price)
             : null;
         if (isGateway(ref.provider)) {
-            const protocol = saved.protocols[ref.model] ?? preferredProtocol(ref.model);
+            const protocol =
+                saved.protocols[ref.model] ?? preferredProtocol(ref.model, ref.provider);
             return {
                 ...ref,
                 client: this.gatewayClient(ref.provider, key, ref.model, protocol, saved.wallet),
                 label: ref.model,
                 via,
                 estimate,
-                exactCost: ref.provider === 'zveno' ? (ids) => this.zvenoCost(key, ids) : null,
+                exactCost:
+                    ref.provider === 'zveno'
+                        ? (ids) => this.zvenoCost(key, ids)
+                        : ref.provider === 'openrouter'
+                          ? (ids) => this.openrouterCost(key, ids)
+                          : null,
             };
         }
         const resolved = this.keyClient(ref.provider, key, ref.model);
@@ -755,6 +766,27 @@ export class WaveAssistantConnectionsService {
                 (model) => model.model === ref.model,
             )?.label ?? ref.model;
         return { ...ref, client: resolved.client, label, via, estimate, exactCost: null };
+    }
+
+    /**
+     * OpenRouter: точная стоимость по номерам генераций (GET /api/v1/generation, total_cost — в долларах). Нужна,
+     * когда модель шла форматом Anthropic и сумма не пришла в ответе; появляется через пару секунд после ответа.
+     */
+    private async openrouterCost(key: string, requestIds: string[]): Promise<ILlmCost | null> {
+        let amount = 0;
+        for (const id of requestIds) {
+            if (!/^gen-[\w-]+$/.test(id)) return null;
+            const data = (
+                (await this.getJson(
+                    `https://openrouter.ai/api/v1/generation?id=${encodeURIComponent(id)}`,
+                    { authorization: `Bearer ${key}` },
+                ).catch(() => null)) as { data?: Record<string, unknown> } | null
+            )?.data;
+            const cost = typeof data?.total_cost === 'number' ? data.total_cost : Number.NaN;
+            if (!Number.isFinite(cost) || cost < 0) return null;
+            amount += cost;
+        }
+        return requestIds.length ? { amount, currency: 'USD' } : null;
     }
 
     /**
@@ -821,6 +853,7 @@ export class WaveAssistantConnectionsService {
                     ...gatewayHeaders(provider, key, 'anthropic'),
                     'anthropic-version': ANTHROPIC_VERSION,
                 },
+                usageCost: provider === 'openrouter' ? 'USD' : undefined,
             });
         return new ChatCompletionsClient({
             url: urls.chat,

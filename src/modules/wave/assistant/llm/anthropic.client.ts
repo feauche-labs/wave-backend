@@ -18,6 +18,8 @@ export interface IAnthropicOptions {
     url: string;
     headers: Record<string, string>;
     costOf?: (usage: ILlmUsage) => ILlmCost | null;
+    /** Шлюз сам пишет стоимость в usage.cost (OpenRouter — в долларах): брать её, если пришла. */
+    usageCost?: ILlmCost['currency'];
 }
 
 /** Версия API: самая старая из действующих — её принимают и Anthropic, и шлюзы. */
@@ -128,7 +130,13 @@ export class AnthropicClient implements ILlmClient {
         const partialJson = new Map<number, string>();
         const usage: ILlmUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
         let stopReason: null | string = null;
-        let requestId: null | string = null;
+        // OpenRouter отдаёт номер генерации заголовком — по нему потом спрашивается точная стоимость.
+        let requestId: null | string = response.headers.get('x-generation-id');
+        let reportedCost: null | number = null;
+        const costFrom = (raw: Record<string, unknown>) => {
+            if (this.options.usageCost && typeof raw.cost === 'number' && Number.isFinite(raw.cost))
+                reportedCost = raw.cost;
+        };
         for await (const event of readSse(response, request.signal)) {
             const data = parseJson(event.data);
             if (!data) continue;
@@ -136,8 +144,10 @@ export class AnthropicClient implements ILlmClient {
             if (type === 'error') throw streamError(data.error);
             if (type === 'message_start') {
                 const message = (data.message ?? {}) as Record<string, unknown>;
-                if (typeof message.id === 'string' && message.id) requestId = message.id;
+                if (!requestId && typeof message.id === 'string' && message.id)
+                    requestId = message.id;
                 applyUsage(usage, (message.usage ?? {}) as Record<string, unknown>);
+                costFrom((message.usage ?? {}) as Record<string, unknown>);
             } else if (type === 'content_block_start') {
                 const index = Number(data.index);
                 const block = { ...((data.content_block ?? {}) as Record<string, unknown>) };
@@ -172,6 +182,7 @@ export class AnthropicClient implements ILlmClient {
                 const delta = (data.delta ?? {}) as Record<string, unknown>;
                 if (typeof delta.stop_reason === 'string') stopReason = delta.stop_reason;
                 applyUsage(usage, (data.usage ?? {}) as Record<string, unknown>);
+                costFrom((data.usage ?? {}) as Record<string, unknown>);
             }
         }
 
@@ -202,7 +213,12 @@ export class AnthropicClient implements ILlmClient {
                     ? 'refusal'
                     : 'end',
             usage,
-            cost: this.options.costOf ? this.options.costOf(usage) : null,
+            cost:
+                reportedCost !== null && this.options.usageCost
+                    ? { amount: reportedCost, currency: this.options.usageCost }
+                    : this.options.costOf
+                      ? this.options.costOf(usage)
+                      : null,
             limits: null,
             requestId,
         };

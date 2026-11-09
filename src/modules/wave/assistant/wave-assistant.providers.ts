@@ -120,8 +120,12 @@ export function gatewayHeaders(
 }
 
 /** Модель Claude у шлюза — сначала пробуем вход в формате Anthropic: размышления модели и кэш работают как у самого Anthropic. */
-export const preferredProtocol = (model: string): TGatewayProtocol =>
-    /claude/i.test(model) ? 'anthropic' : 'chat';
+/**
+ * Как говорить с моделью шлюза: Claude — в формате Anthropic (размышления и кэш как у Anthropic); у GPTunnel —
+ * всегда обычным путём: там стоимость в рублях приходит прямо в ответе, а в формате Anthropic её нет.
+ */
+export const preferredProtocol = (model: string, provider?: TAssistantGateway): TGatewayProtocol =>
+    provider !== 'gptunnel' && /claude/i.test(model) ? 'anthropic' : 'chat';
 
 /** Ссылка на модель: провайдер + название модели у провайдера. */
 export interface IAssistantModelRef {
