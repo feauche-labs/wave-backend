@@ -56,6 +56,8 @@ export interface ILlmRoundResult {
     /** Стоимость шага, если провайдер сообщил её сам. */
     cost: ILlmCost | null;
     limits: ILlmLimits | null;
+    /** Номер запроса у провайдера: по нему zveno отдаёт точную стоимость после ответа. */
+    requestId?: null | string;
 }
 
 /** Подсказка: stable одинакова от вопроса к вопросу (кэшируется у провайдера), dynamic — время, память. */

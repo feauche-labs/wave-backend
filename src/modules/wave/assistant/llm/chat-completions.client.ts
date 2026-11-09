@@ -159,11 +159,13 @@ export class ChatCompletionsClient implements ILlmClient {
         let message: Record<string, unknown> = {};
         let finish: null | string = null;
         let usage: null | Record<string, unknown> = null;
+        let requestId: null | string = null;
         for await (const event of readSse(response, request.signal)) {
             if (event.data === '[DONE]') break;
             const chunk = parseJson(event.data);
             if (!chunk) continue;
             if (chunk.error) throw streamError(chunk.error);
+            if (!requestId && typeof chunk.id === 'string' && chunk.id) requestId = chunk.id;
             const choice = (Array.isArray(chunk.choices) ? chunk.choices[0] : undefined) as
                 | Record<string, unknown>
                 | undefined;
@@ -218,6 +220,7 @@ export class ChatCompletionsClient implements ILlmClient {
             usage: usage ? usageOf(usage) : emptyUsage(),
             cost: usage && this.options.costOf ? this.options.costOf(usage) : null,
             limits: null,
+            requestId,
         };
     }
 }

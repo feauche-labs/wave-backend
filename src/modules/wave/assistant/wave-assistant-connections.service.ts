@@ -106,6 +106,8 @@ export interface IResolvedModel extends IAssistantModelRef {
     via: string;
     /** Цена из каталога — если провайдер не сообщает стоимость сам. */
     estimate: ((usage: Parameters<typeof costFromPrice>[0]) => ILlmCost | null) | null;
+    /** Точная стоимость по номерам запросов (zveno считает её после ответа); null — ещё не готова. */
+    exactCost: ((requestIds: string[]) => Promise<ILlmCost | null>) | null;
 }
 
 const PING_TOOL: ILlmTool = {
@@ -728,6 +730,7 @@ export class WaveAssistantConnectionsService {
                 label: known?.name ?? ref.model,
                 via,
                 estimate: null,
+                exactCost: null,
             };
         }
         const key = this.secretOf(saved);
@@ -743,6 +746,7 @@ export class WaveAssistantConnectionsService {
                 label: ref.model,
                 via,
                 estimate,
+                exactCost: ref.provider === 'zveno' ? (ids) => this.zvenoCost(key, ids) : null,
             };
         }
         const resolved = this.keyClient(ref.provider, key, ref.model);
@@ -750,7 +754,36 @@ export class WaveAssistantConnectionsService {
             (await this.providerModels(ref.provider, stored).catch(() => [])).find(
                 (model) => model.model === ref.model,
             )?.label ?? ref.model;
-        return { ...ref, client: resolved.client, label, via, estimate };
+        return { ...ref, client: resolved.client, label, via, estimate, exactCost: null };
+    }
+
+    /**
+     * zveno: точная стоимость ответа в рублях — сумма по всем шагам (GET /v1/generation, поле total_cost). Шлюз
+     * считает её после ответа: пока хоть одного шага нет — null, спросим позже.
+     */
+    private async zvenoCost(key: string, requestIds: string[]): Promise<ILlmCost | null> {
+        let amount = 0;
+        for (const id of requestIds) {
+            const data = (
+                (await this.getJson(
+                    `https://api.zveno.ai/v1/generation?id=${encodeURIComponent(id)}`,
+                    { authorization: `Bearer ${key}` },
+                ).catch(() => null)) as { data?: Record<string, unknown> } | null
+            )?.data;
+            const cost =
+                data && data.total_cost !== null && data.total_cost !== ''
+                    ? Number(data.total_cost)
+                    : NaN;
+            if (!Number.isFinite(cost) || cost < 0) return null;
+            if (
+                typeof data?.currency === 'string' &&
+                data.currency &&
+                data.currency.toUpperCase() !== 'RUB'
+            )
+                return null;
+            amount += cost;
+        }
+        return requestIds.length ? { amount, currency: 'RUB' } : null;
     }
 
     private keyClient(
@@ -799,11 +832,15 @@ export class WaveAssistantConnectionsService {
                         : undefined
                     : { stream_options: { include_usage: true } },
             costOf: (usage) => {
-                // OpenRouter сообщает стоимость в долларах, GPTunnel — в рублях; иначе — по цене из списка шлюза.
+                // OpenRouter сообщает стоимость в долларах, GPTunnel и zveno (если пришлёт) — в рублях; иначе —
+                // по цене из списка шлюза, а у zveno потом точная — по номеру запроса.
                 if (provider === 'openrouter' && typeof usage.cost === 'number')
                     return { amount: usage.cost, currency: 'USD' };
                 if (provider === 'gptunnel' && typeof usage.total_cost === 'number')
                     return { amount: usage.total_cost, currency: 'RUB' };
+                const zveno = provider === 'zveno' ? Number(usage.cost) : NaN;
+                if (usage.cost !== undefined && usage.cost !== null && Number.isFinite(zveno))
+                    return { amount: zveno, currency: 'RUB' };
                 return null;
             },
         });

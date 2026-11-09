@@ -31,6 +31,7 @@ import {
     IAssistantMessageExtra,
     IAssistantMessageView,
     IAssistantRemembered,
+    IAssistantTrailItem,
     TAssistantTurnEvent,
 } from './wave-assistant.types';
 
@@ -398,6 +399,8 @@ export class WaveAssistantService {
         let costKnown = true;
         const looked: string[] = [];
         const interim: string[] = [];
+        const trail: IAssistantTrailItem[] = [];
+        const requestIds: string[] = [];
         const advice: IAssistantAdvice[] = [];
         const remembered: IAssistantRemembered[] = [];
         let roundText = '';
@@ -410,7 +413,13 @@ export class WaveAssistantService {
         };
 
         const finish = async (error: null | string, stopped = false) => {
+            // Сумма посчитана по цене модели, а шлюз умеет точную (zveno) — уточним после ответа.
+            const settle =
+                resolved.exactCost && requestIds.length && (!costKnown || cost?.estimate)
+                    ? resolved.exactCost
+                    : null;
             const extra: IAssistantMessageExtra = {
+                trail,
                 interim,
                 looked,
                 advice,
@@ -419,6 +428,7 @@ export class WaveAssistantService {
                 usage,
                 cost: costKnown ? cost : null,
                 seconds: Math.round((Date.now() - started) / 1000),
+                ...(settle ? { costPending: true } : {}),
                 ...(error ? { error } : {}),
                 ...(stopped ? { stopped: true } : {}),
             };
@@ -434,6 +444,7 @@ export class WaveAssistantService {
             await this.prisma.waveAssistantConversation
                 .update({ where: { uuid: conversation.uuid }, data: { updatedAt: new Date() } })
                 .catch(() => undefined);
+            if (settle) void this.settleCost(saved.uuid, settle, [...requestIds]);
             const message = messageView(saved);
             if (error && !stopped)
                 this.emit(turn, { type: 'error', message: error, saved: message });
@@ -495,6 +506,7 @@ export class WaveAssistantService {
                     },
                 });
                 addUsage(usage, result.usage);
+                if (result.requestId) requestIds.push(result.requestId);
                 const stepCost =
                     result.cost ?? (resolved.estimate ? resolved.estimate(result.usage) : null);
                 if (stepCost) {
@@ -516,6 +528,7 @@ export class WaveAssistantService {
                         nudges += 1;
                         if (text) {
                             interim.push(text);
+                            trail.push({ kind: 'say', text });
                             this.emit(turn, { type: 'interim' });
                             messages.push({
                                 role: 'assistant',
@@ -542,6 +555,7 @@ export class WaveAssistantService {
 
                 if (text) {
                     interim.push(text);
+                    trail.push({ kind: 'say', text });
                     this.emit(turn, { type: 'interim' });
                 }
                 messages.push({ role: 'assistant', content: result.blocks, native: result.native });
@@ -559,6 +573,8 @@ export class WaveAssistantService {
                         ownerText: user.content,
                     });
                     if (reading && !looked.includes(outcome.label)) looked.push(outcome.label);
+                    if (reading && trail.at(-1)?.text !== outcome.label)
+                        trail.push({ kind: 'look', text: outcome.label });
                     if (
                         outcome.advice &&
                         advice.length < 2 &&
@@ -603,6 +619,40 @@ export class WaveAssistantService {
         }
     }
 
+    /**
+     * Точная стоимость после ответа (zveno считает её не сразу): несколько попыток, потом запись в ответ. Не
+     * вышло — остаётся примерная, отметка «уточняется» снимается.
+     */
+    private async settleCost(
+        messageUuid: string,
+        exactCost: NonNullable<IResolvedModel['exactCost']>,
+        requestIds: string[],
+    ): Promise<void> {
+        let exact: Awaited<ReturnType<typeof exactCost>> = null;
+        for (const wait of SETTLE_WAITS_MS) {
+            await new Promise((resolve) => setTimeout(resolve, wait));
+            exact = await exactCost(requestIds).catch(() => null);
+            if (exact) break;
+        }
+        try {
+            const row = await this.prisma.waveAssistantMessage.findUnique({
+                where: { uuid: messageUuid },
+            });
+            if (!row) return;
+            const { costPending: _pending, ...extra } = (row.extra ?? {}) as IAssistantMessageExtra;
+            await this.prisma.waveAssistantMessage.update({
+                where: { uuid: messageUuid },
+                data: {
+                    extra: (exact
+                        ? { ...extra, cost: { ...exact, estimate: false } }
+                        : extra) as object,
+                },
+            });
+        } catch (error) {
+            this.logger.debug(`assistant cost: ${String(error)}`);
+        }
+    }
+
     /** Один шаг модели; частота, перегрузка и сбой — один повтор, если текст ещё не пошёл. */
     private async roundWithRetry(
         resolved: IResolvedModel,
@@ -630,6 +680,9 @@ export class WaveAssistantService {
 }
 
 const NOT_READING = new Set(['recommend_check', 'remember']);
+
+/** Когда спрашивать точную стоимость после ответа (всего ~45 с; панель перечитывает беседу в те же сроки). */
+const SETTLE_WAITS_MS = [1500, 3500, 10_000, 30_000];
 
 const sameAdvice = (a: IAssistantAdvice, b: IAssistantAdvice) =>
     a.check === b.check && a.nodeUuid === b.nodeUuid;

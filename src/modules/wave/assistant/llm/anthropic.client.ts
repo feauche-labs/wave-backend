@@ -128,15 +128,16 @@ export class AnthropicClient implements ILlmClient {
         const partialJson = new Map<number, string>();
         const usage: ILlmUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
         let stopReason: null | string = null;
+        let requestId: null | string = null;
         for await (const event of readSse(response, request.signal)) {
             const data = parseJson(event.data);
             if (!data) continue;
             const type = typeof data.type === 'string' ? data.type : event.event;
             if (type === 'error') throw streamError(data.error);
             if (type === 'message_start') {
-                const startUsage = ((data.message as Record<string, unknown> | undefined)?.usage ??
-                    {}) as Record<string, unknown>;
-                applyUsage(usage, startUsage);
+                const message = (data.message ?? {}) as Record<string, unknown>;
+                if (typeof message.id === 'string' && message.id) requestId = message.id;
+                applyUsage(usage, (message.usage ?? {}) as Record<string, unknown>);
             } else if (type === 'content_block_start') {
                 const index = Number(data.index);
                 const block = { ...((data.content_block ?? {}) as Record<string, unknown>) };
@@ -203,6 +204,7 @@ export class AnthropicClient implements ILlmClient {
             usage,
             cost: this.options.costOf ? this.options.costOf(usage) : null,
             limits: null,
+            requestId,
         };
     }
 }

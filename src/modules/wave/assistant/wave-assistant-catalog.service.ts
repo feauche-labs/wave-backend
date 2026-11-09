@@ -104,7 +104,10 @@ export class WaveAssistantCatalogService {
         if (cached && Date.now() - cached.at < DAY_MS) return cached.value;
         const value = await this.once(cacheKey, async () => {
             if (provider === 'zveno') {
-                const url = `${GATEWAY_URLS.zveno.models}?search=${encodeURIComponent(model)}&per_page=100`;
+                // Полное имя со «/» поиск zveno не находит («x-ai/grok-4.5» — пусто), хвост («grok-4.5») —
+                // находит; точное совпадение имени отбирается ниже.
+                const search = model.slice(model.lastIndexOf('/') + 1) || model;
+                const url = `${GATEWAY_URLS.zveno.models}?search=${encodeURIComponent(search)}&per_page=100`;
                 return parseOpenRouterLike(await getJson(url), 'RUB');
             }
             if (provider === 'openrouter')

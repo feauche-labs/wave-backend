@@ -26,8 +26,16 @@ export interface IAssistantContext {
     label: string;
 }
 
+/** Ход ответа по порядку: что модель сказала по пути и что посмотрела в панели. */
+export interface IAssistantTrailItem {
+    kind: 'look' | 'say';
+    text: string;
+}
+
 export interface IAssistantMessageExtra {
     context?: IAssistantContext | null;
+    /** Ход ответа по порядку (с 09.11.2026); у прежних ответов — только interim и looked. */
+    trail?: IAssistantTrailItem[];
     /** Реплики модели по ходу работы («Смотрю ноды…») — до итогового ответа. */
     interim?: string[];
     /** Что ассистент посмотрел в панели — по-человечески. */
@@ -38,6 +46,8 @@ export interface IAssistantMessageExtra {
     usage?: ILlmUsage | null;
     /** Стоимость ответа; estimate — посчитана по цене модели, а не сообщена провайдером. */
     cost?: { amount: number; currency: 'RUB' | 'USD'; estimate: boolean } | null;
+    /** Точную стоимость провайдер ещё считает (zveno) — панель перечитает беседу чуть позже. */
+    costPending?: boolean;
     seconds?: number;
     /** Ответ не получился — что сказать владельцу. */
     error?: null | string;
