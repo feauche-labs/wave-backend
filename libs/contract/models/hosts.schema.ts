@@ -27,7 +27,7 @@ export const HostsSchema = z.object({
         configProfileInboundUuid: z.uuid().nullable(),
     }),
 
-    serverDescription: z.string().max(30).nullable(),
+    serverDescription: z.string().max(50).nullable(),
     tags: z.array(z.string()).default([]),
     isHidden: z.boolean().default(false),
     overrideSniFromAddress: z.boolean().default(false),

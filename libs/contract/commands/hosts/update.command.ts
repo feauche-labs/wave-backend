@@ -45,7 +45,7 @@ export namespace UpdateHostCommand {
         muxParams: z.unknown().nullish(),
         sockoptParams: z.unknown().nullish(),
         finalMask: z.unknown().nullish(),
-        serverDescription: z.string().max(30).nullish(),
+        serverDescription: z.string().max(50).nullish(),
         tags: z.optional(
             z
                 .array(

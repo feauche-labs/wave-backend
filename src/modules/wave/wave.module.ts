@@ -11,6 +11,7 @@ import { WaveDomainsModule } from './domains/wave-domains.module';
 import { WaveIntegrationsModule } from './integrations/wave-integrations.module';
 import { WaveIncidentsModule } from './monitor/wave-monitor.module';
 import { WaveNodesModule } from './nodes/wave-nodes.module';
+import { WaveResponseHeadersModule } from './response-headers/wave-response-headers.module';
 import { WaveScenariosModule } from './scenarios/wave-scenarios.module';
 import { WaveSitesModule } from './sites/wave-sites.module';
 import { WaveStatsModule } from './stats/wave-stats.module';
@@ -31,6 +32,7 @@ import { WaveService } from './wave.service';
         WaveIncidentsModule,
         WaveIntegrationsModule,
         WaveNodesModule,
+        WaveResponseHeadersModule,
         WaveScenariosModule,
         WaveSitesModule,
         WaveStatsModule,

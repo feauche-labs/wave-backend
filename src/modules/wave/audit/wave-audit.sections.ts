@@ -24,6 +24,7 @@ export const WAVE_AUDIT_SECTIONS = [
             '/api/subscription-settings',
             '/api/subscription-templates',
             '/api/subscription-page-configs',
+            '/api/wave/subscription',
         ],
     },
     { key: 'auth', prefixes: ['/api/auth', '/api/passkeys', '/api/wave/admin'] },

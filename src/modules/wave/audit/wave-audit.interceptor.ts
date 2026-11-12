@@ -208,6 +208,11 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
         path: /^\/api\/wave\/sites$/,
         action: 'Changed own sites',
     },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/subscription\/response-headers\/disabled$/,
+        action: 'Changed disabled subscription response headers',
+    },
     { method: 'POST', path: /^\/api\/wave\/integrations\/domains$/, action: 'Added domains' },
     {
         method: 'PATCH',

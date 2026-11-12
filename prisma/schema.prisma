@@ -281,7 +281,7 @@ model Hosts {
   sockoptParams                Json?    @map("sockopt_params")
   finalMask                    Json?    @map("final_mask")
   isDisabled                   Boolean  @default(false) @map("is_disabled")
-  serverDescription            String?  @map("server_description") @db.VarChar(30)
+  serverDescription            String?  @map("server_description") @db.VarChar(50)
   vlessRouteId                 Int?     @map("vless_route_id")
   pinnedPeerCertSha256         String?  @map("pinned_peer_cert_sha256")
   verifyPeerCertByName         String?  @map("verify_peer_cert_by_name")
