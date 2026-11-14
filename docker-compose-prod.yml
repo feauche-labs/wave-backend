@@ -19,7 +19,8 @@ x-env: &env
 
 services:
   remnawave:
-    image: remnawave/backend:3
+    # Wave: наш образ. Он закрытый — перед первым запуском войти: docker login ghcr.io (см. README).
+    image: ghcr.io/feauche-labs/wave-backend:stable
     container_name: remnawave
     hostname: remnawave
     <<: [*common, *logging, *env]

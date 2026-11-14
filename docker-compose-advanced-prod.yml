@@ -1,5 +1,7 @@
+# Wave: расширенный вариант Remnawave (панель в нескольких контейнерах) под Wave НЕ проверялся —
+# в нём не подключена папка резервных копий. Ставьте по docker-compose-prod.yml (см. README).
 x-base: &base
-  image: remnawave/backend:3
+  image: ghcr.io/feauche-labs/wave-backend:stable
 
 x-common: &common
   ulimits:
