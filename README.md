@@ -255,6 +255,29 @@ docker compose pull && docker compose down && docker compose up -d && docker com
 (например, `ghcr.io/feauche-labs/wave-backend:1.2.0`). Вернуться на прежний номер можно, но изменения базы назад
 не откатываются — надёжный откат только из резервной копии.
 
+### Limiter: автоматическое отключение
+
+Чтобы Limiter мог сам отключать подписки (режим «Автоматический»), хранилище панели (Valkey) должно сохранять
+данные на диск — иначе после перезапуска он забудет, когда включить подписку обратно. В новых файлах запуска это уже
+включено. Если панель ставилась раньше, откройте `/opt/wave/docker-compose.yml` и в разделе `remnawave-redis`:
+
+1. замените строку `--appendonly no` на две строки:
+   ```
+         --appendonly yes
+         --appendfsync everysec
+   ```
+2. в `volumes:` этого же раздела добавьте строку `- valkey-data:/data`;
+3. в самом конце файла, в общем разделе `volumes:`, добавьте:
+   ```
+     valkey-data:
+       name: valkey-data
+       driver: local
+       external: false
+   ```
+
+Затем перезапустите: `cd /opt/wave && docker compose down && docker compose up -d`. Ручной режим Limiter работает и
+без этого.
+
 ## Если что-то не так
 
 | Что видно                                       | Что делать                                                                                   |

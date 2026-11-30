@@ -240,6 +240,9 @@ export class WaveLimiterControlService {
 
     /** Сохранить изменяемые настройки: через работающий движок, а если он остановлен — прямо в его хранилище. */
     public async applySettings(values: Record<string, string>): Promise<void> {
+        // Автоматический режим — только при хранилище с сохранением на диск, и когда движок уже работает тоже:
+        // сам движок проверяет это лишь при запуске.
+        if (values.ACTION_MODE === 'auto') await this.checkStorage(true);
         if (await this.health()) {
             await this.call('PUT', '/settings', values);
             return;
@@ -325,6 +328,6 @@ const unavailable = (): string =>
 
 const autoNeedsPersistence = (): string =>
     tl(
-        'Automatic blocking needs Redis that saves data to disk (AOF or RDB): otherwise temporary blocks are lost on restart. Manual mode works without it.',
-        'Автоматическое отключение требует Redis с сохранением на диск (AOF или RDB): иначе сроки временной блокировки пропадут при перезапуске. Ручной режим работает и без этого.',
+        'Automatic disabling needs the panel storage (Valkey) to save data to disk, otherwise temporary blocks would be lost on restart. Turn it on in the panel launch file — see “Limiter: automatic disabling” in the Wave instructions. Manual mode works without it.',
+        'Автоматическое отключение требует, чтобы хранилище панели (Valkey) сохраняло данные на диск, иначе сроки временной блокировки пропадут при перезапуске. Включите это в файле запуска панели — раздел «Limiter: автоматическое отключение» в инструкции Wave. Ручной режим работает и без этого.',
     );

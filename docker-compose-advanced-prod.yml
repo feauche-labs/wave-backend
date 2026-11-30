@@ -100,10 +100,14 @@ services:
     container_name: remnawave-redis
     hostname: remnawave-redis
     <<: [*common, *logging]
+    # Wave: данные хранилища на диске — Limiter помнит сроки временных блокировок после перезапуска.
+    volumes:
+      - valkey-data:/data
     command: >
       valkey-server
       --save ""
-      --appendonly no
+      --appendonly yes
+      --appendfsync everysec
       --maxmemory-policy noeviction
       --loglevel warning
     healthcheck:
@@ -121,5 +125,9 @@ networks:
 volumes:
   remnawave-db-data:
     name: remnawave-db-data
+    driver: local
+    external: false
+  valkey-data:
+    name: valkey-data
     driver: local
     external: false

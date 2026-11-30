@@ -71,10 +71,13 @@ services:
     <<: [*common, *logging]
     volumes:
       - valkey-socket:/var/run/valkey
+      # Wave: данные хранилища на диске — Limiter помнит сроки временных блокировок после перезапуска.
+      - valkey-data:/data
     command: >
       valkey-server
       --save ""
-      --appendonly no
+      --appendonly yes
+      --appendfsync everysec
       --maxmemory-policy noeviction
       --loglevel warning
       --unixsocket /var/run/valkey/valkey.sock
@@ -103,5 +106,9 @@ volumes:
     external: false
   valkey-socket:
     name: valkey-socket
+    driver: local
+    external: false
+  valkey-data:
+    name: valkey-data
     driver: local
     external: false
