@@ -40,12 +40,13 @@ import { IWaveIncident, TWaveIncidentFilter, WaveIncidentsService } from './wave
 import { WaveMonitorSettingsService } from './wave-monitor-settings.service';
 import { HYSTERESIS } from './wave-monitor.logic';
 import { IWaveMonitorSettings } from './wave-monitor.settings';
-import { WaveNodeMetricsService } from './wave-node-metrics.service';
+import { HISTORY_KEEP_DAYS, WaveNodeMetricsService } from './wave-node-metrics.service';
 
 const FILTERS: TWaveIncidentFilter[] = ['active', 'resolved', 'all'];
 /** Проверки рядом с событием: начатые чуть раньше его открытия тоже о нём. */
 const NEAR_MS = 30 * 60_000;
 const PERIODS = ['1h', '24h', '7d'] as const;
+const HISTORY_MAX_NODES = 50;
 
 /** Wave: события по нодам, пороги мониторинга и замеры нод — для страницы «События» и карточки ноды. */
 @ApiExcludeController()
@@ -243,6 +244,37 @@ export class WaveIncidentsController {
             ? (period as (typeof PERIODS)[number])
             : '24h';
         return { response: { period: value, points: await this.metrics.series(uuid, value) } };
+    }
+
+    /** История нескольких нод: ?nodes=uuid,uuid&from=ISO&to=ISO — не больше 50 нод и срока хранения замеров. */
+    @Get('nodes/history')
+    @HttpCode(HttpStatus.OK)
+    async nodesHistory(
+        @Query('nodes') nodes?: string,
+        @Query('from') from?: string,
+        @Query('to') to?: string,
+    ) {
+        const uuids = [...new Set((nodes ?? '').split(',').map((item) => item.trim()))].filter(
+            (item) => /^[0-9a-f-]{36}$/i.test(item),
+        );
+        if (!uuids.length || uuids.length > HISTORY_MAX_NODES) {
+            throw new BadRequestException(`Choose from 1 to ${HISTORY_MAX_NODES} nodes`);
+        }
+        const now = Date.now();
+        const end = to ? new Date(to) : new Date(now);
+        const start = from ? new Date(from) : new Date(end.getTime() - 86_400_000);
+        if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || start >= end) {
+            throw new BadRequestException('The start of the period must be before its end');
+        }
+        // Старше срока хранения замеров нет — обрезаем начало, а не отказываем.
+        const oldest = new Date(now - HISTORY_KEEP_DAYS * 86_400_000);
+        return {
+            response: await this.metrics.history(
+                uuids,
+                start < oldest ? oldest : start,
+                end.getTime() > now ? new Date(now) : end,
+            ),
+        };
     }
 
     private async requireNode(uuid: string): Promise<void> {

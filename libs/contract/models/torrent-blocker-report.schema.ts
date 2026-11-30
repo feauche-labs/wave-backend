@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { ExtendedUsersSchema } from './extended-users.schema';
 import { NodesSchema } from './nodes.schema';
+import { WaveTorrentDeviceSchema } from './wave-torrent-device.schema'; // Wave
 
 export const TorrentBlockerReportSchema = z.object({
     id: z.number(),
@@ -43,6 +44,8 @@ export const TorrentBlockerReportSchema = z.object({
             outboundTag: z.string().nullable(),
             ts: z.number(),
         }),
+        // Wave: вероятное устройство по IP (только в списке отчётов)
+        waveDevice: WaveTorrentDeviceSchema.optional(),
     }),
     createdAt: z.iso.datetime().transform((str) => new Date(str)),
 });

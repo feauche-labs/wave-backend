@@ -1,4 +1,4 @@
-import { json, NextFunction, Request, Response } from 'express';
+import { json, NextFunction, raw, Request, Response } from 'express';
 import helmet from 'helmet';
 import morgan from 'morgan';
 
@@ -81,14 +81,22 @@ export function registerHttpPipeline(app: NestExpressApplication): void {
 
     const authPath = `${ROOT}/${AUTH_CONTROLLER}`;
     const subscriptionPath = `${ROOT}/${SUBSCRIPTION_CONTROLLER}`;
+    // Wave: мост и события движка Limiter — у них свой секрет вместо входа администратора.
+    const limiterBridgePath = `${ROOT}/wave/limiter/bridge`;
+    const limiterWebhookPath = `${ROOT}/wave/limiter/webhook`;
 
     app.use(
         preParseAuthMiddleware(app.get(RequestAuthService), [
             authPath,
             subscriptionPath,
             backendToolsPath,
+            limiterBridgePath,
+            limiterWebhookPath,
         ]),
     );
+
+    // Wave: подпись события Limiter считается по точным байтам — тело не разбираем.
+    app.use(limiterWebhookPath, raw({ type: '*/*', limit: '2mb' }));
 
     app.use(subscriptionPath, bodySizeLimitMiddleware(0));
     app.use(subscriptionPath, json({ limit: 0, inflate: false }));

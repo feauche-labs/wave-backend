@@ -319,6 +319,27 @@ const WAVE_ACTIONS: { action: string; method: string; path: RegExp }[] = [
         path: /^\/api\/wave\/assistant\/conversations\/[^/]+$/,
         action: 'Deleted an assistant conversation',
     },
+    { method: 'PUT', path: /^\/api\/wave\/limiter\/settings$/, action: 'Changed Limiter settings' },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/limiter\/settings\/reset$/,
+        action: 'Reset a Limiter setting',
+    },
+    {
+        method: 'POST',
+        path: /^\/api\/wave\/limiter\/users\/[^/]+\/actions$/,
+        action: 'Limiter action with a subscription',
+    },
+    {
+        method: 'PUT',
+        path: /^\/api\/wave\/limiter\/credentials$/,
+        action: 'Changed Limiter Telegram and MaxMind settings',
+    },
+    {
+        method: 'DELETE',
+        path: /^\/api\/wave\/limiter\/credentials$/,
+        action: 'Removed Limiter Telegram and MaxMind settings',
+    },
 ];
 
 /** Шумные запросы, которые действиями не являются. */

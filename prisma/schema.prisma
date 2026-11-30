@@ -1198,3 +1198,55 @@ model WaveKbTerm {
   @@index([title])
   @@map("wave_kb_terms")
 }
+
+/// Wave: события Limiter — превышения лимита устройств, аномалии трафика, общий HWID, ежедневные отчёты.
+model WaveLimiterEvent {
+  uuid            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Номер пользователя Remnawave; без внешнего ключа — история остаётся после удаления пользователя.
+  userId          BigInt?  @map("user_id")
+  username        String
+  /// violation_detected | soft_violation_detected | traffic_spike | traffic_heavy | shared_hwid | daily_report
+  eventType       String   @map("event_type")
+  /// manual | auto
+  mode            String
+  deviceLimit     Int      @default(0) @map("device_limit")
+  /// Устройств после группировки (подсеть, провайдер).
+  observedCount   Int      @default(0) @map("observed_count")
+  uniqueIpCount   Int?     @map("unique_ip_count")
+  connectionCount Int?     @map("connection_count")
+  violations24h   Int?     @map("violations_24h")
+  /// Адреса с нодой, провайдером и временем: [{ ip, node_name, asn_org, last_seen, nodes }]
+  ips             Json     @default("[]")
+  /// Полное событие от Limiter (доказательства: обращения к подписке, устройства HWID).
+  payload         Json     @default("{}")
+  /// Отпечаток подписанного события — повтор доставки не создаёт вторую строку.
+  webhookSha256   String   @unique @map("webhook_sha256")
+  occurredAt      DateTime @default(now()) @map("occurred_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([eventType, createdAt])
+  @@map("wave_limiter_events")
+}
+
+/// Wave: действия Limiter с подписками — из панели, из Telegram, автоматические и по окончании срока.
+model WaveLimiterAction {
+  uuid      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId    BigInt   @map("user_id")
+  username  String
+  /// drop | disable | disable_temp | enable | ignore | ignore_temp | unignore
+  action    String
+  minutes   Int      @default(0)
+  /// panel | telegram | auto | restore
+  source    String
+  success   Boolean
+  message   String?
+  /// Одно действие, пришедшее и из панели, и подписанным событием, записывается один раз.
+  requestId String   @unique @map("request_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@map("wave_limiter_actions")
+}

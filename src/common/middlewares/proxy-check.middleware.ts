@@ -6,8 +6,29 @@ import { isDevelopment } from '@common/utils/startup-app';
 
 const logger = new Logger('ProxyCheckMiddleware');
 
+// Wave: адреса движка Limiter (мост и подписанные события) — только с 127.0.0.1 / ::1.
+const LIMITER_PATHS = ['/api/wave/limiter/bridge/', '/api/wave/limiter/webhook'];
+
+export function isLimiterLoopback(req: Request): boolean {
+    const peer = req.socket?.remoteAddress;
+    const loopback = peer === '127.0.0.1' || peer === '::1' || peer === '::ffff:127.0.0.1';
+    const path = req.path.toLowerCase();
+    return (
+        loopback &&
+        LIMITER_PATHS.some(
+            (prefix) => path === prefix.replace(/\/$/, '') || path.startsWith(prefix),
+        )
+    );
+}
+
 export function proxyCheckMiddleware(req: Request, res: Response, next: NextFunction) {
     if (isDevelopment()) {
+        return next();
+    }
+
+    // Wave: движок Limiter ходит в панель изнутри контейнера (127.0.0.1) — без обратного прокси.
+    // Смотрим на сам TCP-адрес, а не на заголовки; секрет проверяют контроллеры.
+    if (isLimiterLoopback(req)) {
         return next();
     }
 

@@ -1,3 +1,16 @@
+# Wave: движок Limiter (syvlech/remnawave-limiter 5.1.0, GPL-3.0) с переходником для панели (из RemnaDrop).
+# Исходники лежат в integrations/limiter-runtime — из сети ничего не скачивается, кроме модулей Go.
+# timetzdata — часовые пояса внутри программы (в образе Node их нет).
+FROM golang:1.27.0-alpine AS limiter-build
+RUN apk add --no-cache python3
+WORKDIR /wave/integrations/limiter-runtime/build
+COPY integrations/limiter-runtime/vendor/ ./
+COPY integrations/limiter-runtime/overlay/ /wave/integrations/limiter-runtime/overlay/
+COPY scripts/patch-limiter.py /wave/scripts/patch-limiter.py
+RUN python3 /wave/scripts/patch-limiter.py . \
+    && go test ./... \
+    && CGO_ENABLED=0 go build -trimpath -tags timetzdata -ldflags='-s -w' -o /out/remnawave-limiter ./cmd/limiter
+
 FROM alpine:3.19 AS frontend
 WORKDIR /opt/frontend
 
@@ -103,6 +116,13 @@ COPY --from=backend-build /opt/app/prisma/generated ./prisma/generated
 COPY --from=backend-build /opt/app/prisma/migrations ./prisma/migrations
 COPY --from=backend-build /opt/app/prisma/schema.prisma ./prisma/schema.prisma
 COPY --from=backend-build /opt/app/node_modules ./node_modules
+
+# Wave: Limiter — программа, её лицензия и рабочая папка (движок работает от пользователя 10001).
+COPY --from=limiter-build /out/remnawave-limiter /usr/local/bin/remnawave-limiter
+COPY integrations/limiter-runtime/vendor/LICENSE /usr/share/doc/remnawave-limiter/LICENSE
+RUN mkdir -p /var/lib/remnawave/limiter/geoip \
+    && chown -R 10001:10001 /var/lib/remnawave/limiter \
+    && chmod 755 /usr/local/bin/remnawave-limiter
 
 COPY configs /var/lib/remnawave/configs
 COPY package*.json ./

@@ -1,3 +1,5 @@
+import type { TWaveTorrentDevice } from '@libs/contracts/models/wave-torrent-device.schema'; // Wave
+
 export interface ITorrentBlockerReport {
     actionReport: {
         blocked: boolean;
@@ -22,4 +24,6 @@ export interface ITorrentBlockerReport {
         outboundTag: string | null;
         ts: number;
     };
+    // Wave: вероятное устройство по IP (wave/torrent-devices)
+    waveDevice?: TWaveTorrentDevice;
 }

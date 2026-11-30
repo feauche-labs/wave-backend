@@ -13,6 +13,11 @@ const BASELINE_SKIP_MIN = 5;
 /** Хотя бы столько замеров за окно — иначе «обычного» ещё не знаем (свежая нода, панель только запущена). */
 const BASELINE_MIN_SAMPLES = 20;
 const BASELINE_CACHE_MS = 60_000;
+/** История для графика нескольких нод: шаги отрезков (1 мин … 6 ч) и предел точек на ноду. */
+const HISTORY_BUCKETS = [60, 300, 900, 1800, 3600, 10_800, 21_600];
+const HISTORY_MAX_POINTS = 360;
+const HISTORY_MAX_EVENTS = 500;
+export const HISTORY_KEEP_DAYS = KEEP_DAYS;
 
 const big = (value: null | number) =>
     value === null || !Number.isFinite(value) ? null : BigInt(Math.round(value));
@@ -117,6 +122,123 @@ export class WaveNodeMetricsService {
             txBps: round(row.tx, 0),
             upPercent: round(row.up, 1) ?? 0,
         }));
+    }
+
+    /**
+     * История нескольких нод за выбранный период — для графика «История метрик» и выгрузки CSV
+     * (страница «Метрики нод», идея — RemnaDrop). Шаг подбирается так, чтобы точек было не больше ~360.
+     * Рядом — события мониторинга этих нод, пересекающие период.
+     */
+    public async history(
+        nodeUuids: string[],
+        from: Date,
+        to: Date,
+    ): Promise<{
+        bucketSeconds: number;
+        events: {
+            kind: string;
+            nodeUuid: null | string;
+            openedAt: string;
+            resolvedAt: null | string;
+            severity: string;
+            uuid: string;
+        }[];
+        from: string;
+        retentionDays: number;
+        rows: {
+            at: string;
+            load: null | number;
+            memPercent: null | number;
+            memTotal: null | number;
+            memUsed: null | number;
+            nodeUuid: string;
+            online: number;
+            rxBps: null | number;
+            txBps: null | number;
+            upPercent: number;
+        }[];
+        to: string;
+    }> {
+        const spanSec = (to.getTime() - from.getTime()) / 1000;
+        const bucket =
+            HISTORY_BUCKETS.find((seconds) => spanSec / seconds <= HISTORY_MAX_POINTS) ??
+            HISTORY_BUCKETS[HISTORY_BUCKETS.length - 1];
+        const [rows, events] = await Promise.all([
+            this.prisma.$queryRaw<
+                {
+                    at: Date;
+                    load: null | number;
+                    mem: null | number;
+                    mem_total: null | number;
+                    mem_used: null | number;
+                    node_uuid: string;
+                    online: number;
+                    rx: null | number;
+                    tx: null | number;
+                    up: number;
+                }[]
+            >(Prisma.sql`
+                SELECT node_uuid::text AS node_uuid,
+                       to_timestamp(floor(extract(epoch FROM at) / ${bucket}::int) * ${bucket}::int) AS at,
+                       avg(load1 / NULLIF(cpus, 0) * 100)::float AS load,
+                       avg(mem_used::float / NULLIF(mem_total, 0) * 100)::float AS mem,
+                       avg(mem_used)::float AS mem_used,
+                       avg(mem_total)::float AS mem_total,
+                       round(avg(online))::int AS online,
+                       avg(rx_bps)::float AS rx,
+                       avg(tx_bps)::float AS tx,
+                       (avg(CASE WHEN up OR maintenance THEN 1 ELSE 0 END) * 100)::float AS up
+                FROM wave_node_metrics
+                WHERE node_uuid IN (${Prisma.join(nodeUuids.map((uuid) => Prisma.sql`${uuid}::uuid`))})
+                  AND at >= ${from} AND at <= ${to}
+                GROUP BY 1, 2
+                ORDER BY 2, 1`),
+            this.prisma.waveNodeIncident.findMany({
+                where: {
+                    nodeUuid: { in: nodeUuids },
+                    openedAt: { lte: to },
+                    OR: [{ resolvedAt: null }, { resolvedAt: { gte: from } }],
+                },
+                orderBy: { openedAt: 'asc' },
+                take: HISTORY_MAX_EVENTS,
+                select: {
+                    uuid: true,
+                    nodeUuid: true,
+                    kind: true,
+                    severity: true,
+                    openedAt: true,
+                    resolvedAt: true,
+                },
+            }),
+        ]);
+        const round = (value: null | number, digits: number) =>
+            value === null ? null : Math.round(value * 10 ** digits) / 10 ** digits;
+        return {
+            bucketSeconds: bucket,
+            retentionDays: KEEP_DAYS,
+            from: from.toISOString(),
+            to: to.toISOString(),
+            rows: rows.map((row) => ({
+                nodeUuid: row.node_uuid,
+                at: row.at.toISOString(),
+                online: row.online,
+                load: round(row.load, 1),
+                memPercent: round(row.mem, 1),
+                memUsed: round(row.mem_used, 0),
+                memTotal: round(row.mem_total, 0),
+                rxBps: round(row.rx, 0),
+                txBps: round(row.tx, 0),
+                upPercent: round(row.up, 1) ?? 0,
+            })),
+            events: events.map((event) => ({
+                uuid: event.uuid,
+                nodeUuid: event.nodeUuid,
+                kind: event.kind,
+                severity: event.severity,
+                openedAt: event.openedAt.toISOString(),
+                resolvedAt: event.resolvedAt?.toISOString() ?? null,
+            })),
+        };
     }
 
     public async cleanup(): Promise<void> {

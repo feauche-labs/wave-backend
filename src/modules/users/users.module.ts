@@ -11,6 +11,7 @@ import { UsersService } from './users.service';
     imports: [CqrsModule],
     controllers: [UsersController, UsersBulkActionsController],
     providers: [UsersRepository, UserConverter, UsersService, ...QUERIES, ...COMMANDS],
-    exports: [],
+    // Wave: Limiter включает и отключает подписки тем же сервисом, что и API Ремны.
+    exports: [UsersService],
 })
 export class UsersModule {}

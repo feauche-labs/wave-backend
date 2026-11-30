@@ -4,6 +4,7 @@ import { nanoid } from 'nanoid';
 import { Injectable, Logger } from '@nestjs/common';
 import { QueryBus } from '@nestjs/cqrs';
 
+import { PrismaService } from '@common/database/prisma.service'; // Wave
 import { fail, ok, TResult } from '@common/types';
 import { GetTorrentBlockerReportsCommand } from '@libs/contracts/commands';
 import { ERRORS } from '@libs/contracts/constants';
@@ -12,6 +13,7 @@ import { NodePluginEditorSchema } from '@libs/node-plugins/models';
 import { NodesEntity } from '@modules/nodes/entities/nodes.entity';
 import { FindNodesByCriteriaQuery } from '@modules/nodes/queries/find-nodes-by-criteria';
 import { GetNodesByPluginUuidQuery } from '@modules/nodes/queries/get-nodes-by-plugin-uuid';
+import { waveAttachTorrentDevices } from '@modules/wave/torrent-devices/wave-torrent-devices'; // Wave
 
 import { NodesQueuesService } from '@queue/_nodes';
 
@@ -37,6 +39,7 @@ export class NodePluginService {
         private readonly nodeQueuesService: NodesQueuesService,
         private readonly torrentBlockerReportsRepository: TorrentBlockerReportsRepository,
         private readonly queryBus: QueryBus,
+        private readonly prisma: PrismaService, // Wave
     ) {}
 
     public async getAllConfigs(): Promise<TResult<GetNodePluginsResponseModel>> {
@@ -334,6 +337,7 @@ export class NodePluginService {
     > {
         try {
             const [records, total] = await this.torrentBlockerReportsRepository.getAllReports(dto);
+            await waveAttachTorrentDevices(this.prisma, records); // Wave: устройство по IP
 
             return ok({
                 records,
