@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.3.0](https://github.com/feauche-labs/wave-backend/compare/v1.2.0...v1.3.0) (2026-12-03)
+
+
+### Добавлено
+
+* wave restore по умолчанию выключает ноды, Telegram и вебхук, чтобы не мешать старой панели, и говорит об этом; wave nodes-on ([13380e6](https://github.com/feauche-labs/wave-backend/commit/13380e61d69ab98e4323fbaeb2f2a22ce13c53df))
+* премиум-смайлики Remnawave в сообщениях Wave в Telegram ([a37f4ad](https://github.com/feauche-labs/wave-backend/commit/a37f4add2b0849e141c21b0b1d4a9c806ea8b370))
+* расширенное оформление уведомлений в Telegram — заголовки и таблицы, запасной путь обычным сообщением ([f5f1c53](https://github.com/feauche-labs/wave-backend/commit/f5f1c539f7c1b5f87d4bf62162a7badd2f365a02))
+
+
+### Исправлено
+
+* wave restore восстанавливает 1 в 1 сам — настройки и вся база из копии без входа в панель, с откатом при сбое ([917f8af](https://github.com/feauche-labs/wave-backend/commit/917f8af53fd63ed347225d9e68f5525dfd7a0448))
+* wave restore переносит настройки старой панели 1 в 1 (секрет, пароль базы, адреса, Telegram, уведомления); восстановление копии Remnawave не падает на отсутствующих таблицах Wave ([4dc14c8](https://github.com/feauche-labs/wave-backend/commit/4dc14c85250b4195a19f26029e0873d02acf596c))
+
+
+### Документация
+
+* Wave — два репозитория; нода и страница подписки — оригиналы Remnawave ([dda82aa](https://github.com/feauche-labs/wave-backend/commit/dda82aa3923aa39ff2cf0f7e7e312dd45bf680f3))
+
 ## [1.2.0](https://github.com/feauche-labs/wave-backend/compare/v1.1.1...v1.2.0) (2026-12-03)
 
 
