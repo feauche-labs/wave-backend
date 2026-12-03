@@ -572,8 +572,8 @@ EOF
 # к хранилищу (сокет), порты, имена базы и пользователя и настройки Wave.
 ENV_KEEP_RE='^(DATABASE_URL|POSTGRES_USER|POSTGRES_DB|REDIS_.*|APP_PORT|METRICS_PORT|API_INSTANCES|FRONT_END_DOMAIN|SERVICE_SNI_VERIFICATION|WAVE_.*)$'
 
-import_env_from_backup() {   # файл копии
-    local file="$1" work entry k v cur shown=0
+import_env_from_backup() {   # файл копии [norestart]
+    local file="$1" mode="${2:-}" work entry k v cur shown=0
     [[ "$file" == *.enc ]] && return 0
     work=$(mktemp -d)
     entry=$(tar -tzf "$file" 2>/dev/null | grep -E '(^|/)panel\.env$' | head -1)
@@ -601,7 +601,7 @@ import_env_from_backup() {   # файл копии
     hint "APP_SECRET из копии сохранит прежний вход администратора; пароль базы сменится и в самой базе."
     (( shown )) || return 0
     if ! yes_no "Перенести эти настройки в Wave?" y; then return 0; fi
-    cp -p "${DIR}/.env" "${DIR}/.env.before-restore"
+    [[ "$mode" == norestart ]] || cp -p "${DIR}/.env" "${DIR}/.env.before-restore"
     local pg_user pg_db
     pg_user=$(env_get POSTGRES_USER); pg_user="${pg_user:-postgres}"; pg_db=$(env_get POSTGRES_DB); pg_db="${pg_db:-postgres}"
     for i in "${!keys[@]}"; do
@@ -621,6 +621,7 @@ import_env_from_backup() {   # файл копии
         env_set "${keys[$i]}" "${vals[$i]}"
     done
     ok "Настройки перенесены (прежние — ${DIR}/.env.before-restore)."
+    [[ "$mode" == norestart ]] && return 0
     local since; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     compose up -d --force-recreate remnawave >/dev/null 2>&1 || die "Панель не перезапустилась: cd ${DIR} && docker compose up -d"
     wait_panel "$since" || exit 1
@@ -630,25 +631,113 @@ import_env_from_backup() {   # файл копии
     fi
 }
 
-# Положить файл копии в панель — восстановление делает сама панель (с проверкой и копией «до восстановления»).
+# Восстановление 1 в 1, как у скрипта DigneZzZ: настройки старой панели из .env копии и вся база из её дампа —
+# прямо в базу, без входа в панель (пароли администраторов зашифрованы секретом той панели, поэтому после
+# переноса секрета войти можно только её логином). Перед заливкой — копия текущей базы; не вышло — она же обратно.
 cmd_restore() {
-    need_root; need_installed; need_running
-    local file="${1:-}" clean dest
+    need_root; need_installed
+    local file="${1:-}"
     if [[ -z "$file" ]]; then
         echo -e "Файл копии на этом сервере: копия Wave или скрипта remnawave.sh (DigneZzZ), .tar.gz"
-        hint "Перенести файл с компьютера: scp ./копия.tar.gz root@$(server_ip):/root/"
-        file=$(ask "Путь к файлу (например /root/backup.tar.gz)") || exit 1
+        hint "Перенести файл с компьютера: scp ./копия.tar.gz root@$(server_ip):/opt/wave/backups/"
+        file=$(ask "Путь к файлу (например /opt/wave/backups/backup.tar.gz)") || exit 1
     fi
     [[ -f "$file" ]] || die "Нет такого файла: ${file}"
-    [[ "$file" =~ \.(tar\.gz|tgz|tar\.gz\.enc)$ ]] || die "Нужен архив .tar.gz (или .tar.gz.enc — зашифрованная копия Wave)."
-    import_env_from_backup "$file"
-    clean=$(basename "$file" | sed 's/[^A-Za-z0-9._-]/_/g')
-    dest="upload-$(date -u +%Y%m%d%H%M%S)-${clean}"
-    docker cp "$file" "remnawave:/var/lib/wave/backups/${dest}" >/dev/null 2>&1 || die "Не удалось передать файл в панель."
-    docker exec remnawave chmod 600 "/var/lib/wave/backups/${dest}" >/dev/null 2>&1 || true
-    ok "Копия передана в панель: ${dest}"
-    echo -e "  Откройте ${B}Настройки → Резервные копии${N}, у этой копии нажмите ${B}«Восстановить»${N}."
-    hint "Панель проверит копию и перед восстановлением сама сохранит текущее состояние."
+    if [[ "$file" =~ \.tar\.gz\.enc$ ]]; then
+        need_running
+        local dest; dest="upload-$(date -u +%Y%m%d%H%M%S)-$(basename "$file" | sed 's/[^A-Za-z0-9._-]/_/g')"
+        docker cp "$file" "remnawave:/var/lib/wave/backups/${dest}" >/dev/null 2>&1 || die "Не удалось передать файл в панель."
+        ok "Зашифрованная копия передана в панель: ${dest}"
+        echo -e "  Восстановите её в панели: ${B}Настройки → Резервные копии → «Восстановить»${N} (понадобится пароль от копии)."
+        return 0
+    fi
+    [[ "$file" =~ \.(tar\.gz|tgz)$ ]] || die "Нужен архив .tar.gz — копия Wave или скрипта remnawave.sh."
+    running remnawave-db || { compose up -d remnawave-db remnawave-redis >/dev/null 2>&1; sleep 5; }
+    running remnawave-db || die "База не запускается: cd ${DIR} && docker compose up -d"
+
+    local work dump="" format="sql" manifest
+    mkdir -p "${DIR}/backups"; work=$(mktemp -d "${DIR}/backups/.restore.XXXXXX")
+    info "Распаковываю копию..."
+    tar -xzf "$file" -C "$work" 2>/dev/null || { rm -rf "$work"; die "Архив не распаковался — файл повреждён?"; }
+    manifest=$(find "$work" -maxdepth 4 -name wave-backup.json | head -1)
+    if [[ -n "$manifest" ]]; then
+        dump="$(dirname "$manifest")/database.dump"; format=custom
+        grep -q '"format": *"sql"' "$manifest" && format=sql
+    else
+        dump=$(find "$work" -maxdepth 4 -type f \( -name database.sql -o -name db_backup.sql -o -name backup.sql \
+            -o -name dump.sql -o -name database.sql.gz -o -name db_backup.sql.gz \) 2>/dev/null \
+            | grep -viE 'bot' | awk -F/ '{ print NF "\t" $0 }' | sort -n | head -1 | cut -f2-)
+    fi
+    if [[ -z "$dump" || ! -s "$dump" ]]; then
+        rm -rf "$work"
+        die "В копии нет дампа базы (копия только тома базы не подходит — сделайте копию с дампом SQL)."
+    fi
+    ok "Дамп базы: ${dump#"${work}"/} ($(du -h "$dump" | cut -f1))"
+
+    echo ""
+    warn "Всё, что сейчас в панели на этом сервере, заменится данными из копии."
+    local a
+    read -rp "$(echo -e "${B}?${N} Чтобы подтвердить, введите ВОССТАНОВИТЬ: ")" a || { rm -rf "$work"; exit 0; }
+    [[ "$a" == "ВОССТАНОВИТЬ" ]] || { rm -rf "$work"; echo "Отменено."; exit 0; }
+    cp -p "${DIR}/.env" "${DIR}/.env.before-restore"
+    import_env_from_backup "$file" norestart
+
+    local user db stamp safety
+    user=$(env_get POSTGRES_USER); user="${user:-postgres}"; db=$(env_get POSTGRES_DB); db="${db:-postgres}"
+    stamp=$(date -u +%Y%m%d%H%M%S); safety="${DIR}/backups/before-restore-${stamp}.dump"
+    info "Сохраняю текущую базу (на случай отката)..."
+    docker exec remnawave-db pg_dump -U "$user" -d "$db" -Fc > "$safety" 2>/dev/null && [[ -s "$safety" ]] \
+        || { rm -rf "$work"; die "Не удалось сохранить текущую базу — ничего не менял."; }
+    chmod 600 "$safety"
+
+    info "Останавливаю панель и заливаю базу из копии..."
+    compose stop remnawave >/dev/null 2>&1
+    local log="${work}/restore.log" okload=1
+    wipe_db() {
+        docker exec remnawave-db psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 -q \
+            -c "DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;" >/dev/null 2>&1
+    }
+    wipe_db || okload=0
+    if (( okload )); then
+        if [[ "$format" == custom ]]; then
+            docker exec -i remnawave-db pg_restore -U "$user" -d "$db" --no-owner --no-privileges < "$dump" >"$log" 2>&1 || okload=0
+        else
+            local reader="cat"; [[ "$dump" == *.gz ]] && reader="zcat"
+            # Дамп сам создаёт схему public — тогда её не создаём заранее, иначе «уже существует».
+            if "$reader" "$dump" | grep -qE '^CREATE SCHEMA public;'; then
+                docker exec remnawave-db psql -U "$user" -d "$db" -q -c "DROP SCHEMA public CASCADE;" >/dev/null 2>&1
+            fi
+            "$reader" "$dump" | sed -E '/^ALTER .* OWNER TO /d' \
+                | docker exec -i remnawave-db psql -U "$user" -d "$db" -v ON_ERROR_STOP=1 -q >"$log" 2>&1 || okload=0
+        fi
+    fi
+    if (( okload )); then
+        local admins; admins=$(docker exec remnawave-db psql -U "$user" -d "$db" -tAc "SELECT count(*) FROM admin" 2>/dev/null)
+        [[ "$admins" =~ ^[1-9] ]] || { echo "в восстановленной базе нет администратора" >>"$log"; okload=0; }
+    fi
+    if (( ! okload )); then
+        fail "База из копии не залилась:"; tail -5 "$log" | sed 's/^/    /'
+        info "Возвращаю прежнюю базу..."
+        wipe_db
+        docker exec -i remnawave-db pg_restore -U "$user" -d "$db" --no-owner --no-privileges < "$safety" >/dev/null 2>&1
+        # Настройки — как были до восстановления, в том числе пароль базы (и в самой базе).
+        cp -p "${DIR}/.env.before-restore" "${DIR}/.env" 2>/dev/null || true
+        local oldpw; oldpw=$(env_get POSTGRES_PASSWORD)
+        [[ "$oldpw" =~ ^[A-Za-z0-9._~-]+$ ]] && docker exec remnawave-db psql -U "$user" -d "$db" -q \
+            -c "ALTER USER \"${user}\" PASSWORD '${oldpw}'" >/dev/null 2>&1
+        compose up -d --force-recreate remnawave >/dev/null 2>&1
+        rm -rf "$work"
+        die "Панель возвращена как была (база и настройки). Пришлите вывод выше."
+    fi
+    rm -rf "$work"
+    ok "База из копии залита."
+    local since; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    info "Запускаю панель (она догонит структуру базы до Wave — около минуты)..."
+    compose up -d --force-recreate remnawave >/dev/null 2>&1 || die "Панель не запустилась: cd ${DIR} && docker compose up -d"
+    wait_panel "$since" || die "Панель не поднялась. Откат: прежняя база в ${safety}"
+    echo ""
+    ok "${B}Восстановлено.${N} Входите логином и паролем старой панели."
+    hint "Прежняя база этого сервера сохранена: ${safety}"
 }
 
 cmd_tunnel() {
