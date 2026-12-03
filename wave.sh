@@ -84,6 +84,8 @@ port_user() {
 }
 
 # ---------- Caddy ----------
+# Домен, на который настроен Caddy (пусто — только вход через туннель).
+caddy_domain() { grep -m1 -oE '^[a-z0-9.-]+\.[a-z]{2,63} \{' "${CADDY_DIR}/Caddyfile" 2>/dev/null | cut -d' ' -f1; }
 write_caddy() {   # домен (пусто — только туннель)
     local domain="$1"
     mkdir -p "$CADDY_DIR"
@@ -294,8 +296,10 @@ cmd_domain() {
     local domain="${1:-}" ip dip cur_sub sub old
     old=$(env_get PANEL_DOMAIN)
     if [[ -z "$domain" ]]; then
-        [[ "$old" != localhost && -n "$old" ]] && echo -e "Сейчас домен: ${B}${old}${N}"
-        domain=$(ask "Домен панели (например panel.example.com)") || exit 1
+        local suggest=""
+        [[ -n "$(caddy_domain)" ]] && echo -e "Сейчас домен: ${B}$(caddy_domain)${N}"
+        [[ "$old" != localhost && -n "$old" ]] && suggest="$old"
+        domain=$(ask "Домен панели${suggest:+ (Enter — ${suggest})}" "$suggest") || exit 1
     fi
     domain="${domain,,}"; domain="${domain#https://}"; domain="${domain#http://}"; domain="${domain%%/*}"
     valid_domain "$domain" || die "Не похоже на домен: ${domain}"
@@ -395,7 +399,7 @@ need_running() { running remnawave || die "Панель не запущена. �
 cmd_status() {
     need_installed
     local domain sub st cur new
-    domain=$(env_get PANEL_DOMAIN); sub=$(env_get SUB_PUBLIC_DOMAIN)
+    domain=$(caddy_domain); sub=$(env_get SUB_PUBLIC_DOMAIN)
     cur=$(panel_version); new=$(latest_version)
     echo -e "\n${B}Wave${N}  ${GR}${DIR}${N}"
     if [[ -n "$new" && -n "$cur" && "$new" != "$cur" ]]; then
@@ -403,7 +407,7 @@ cmd_status() {
     else
         echo -e "  Версия:          ${cur:-—}${new:+ ${GR}(последняя)${N}}"
     fi
-    if [[ "$domain" == localhost || -z "$domain" ]]; then
+    if [[ -z "$domain" ]]; then
         echo -e "  Домен:           ${Y}пока нет${N} ${GR}(вход через туннель: wave tunnel; подключить: wave domain)${N}"
     else
         echo -e "  Домен:           https://${domain}"
@@ -433,8 +437,8 @@ cmd_check() {
     s=$(docker exec remnawave-redis valkey-cli -s /var/run/valkey/valkey.sock CONFIG GET appendonly 2>/dev/null | tail -1)
     if [[ "$s" == yes ]]; then ok "Хранилище сохраняет данные на диск (нужно Limiter в автоматическом режиме)."
     else warn "Хранилище не сохраняет данные на диск — автоматический режим Limiter не включится."; fi
-    domain=$(env_get PANEL_DOMAIN)
-    if [[ "$domain" == localhost || -z "$domain" ]]; then
+    domain=$(caddy_domain)
+    if [[ -z "$domain" ]]; then
         warn "Домен не подключён — панель доступна только через туннель (wave tunnel). Подключить: wave domain"
     else
         ip=$(server_ip); dip=$(domain_ip "$domain")
@@ -563,6 +567,69 @@ EOF
     hint "В копии и настройки панели с паролями — храните её в надёжном месте."
 }
 
+# Настройки из .env копии — как были на старой панели: секрет (прежний вход), адреса, Telegram, вебхук,
+# уведомления, формат коротких ссылок и пароль базы (меняется и в самой базе). Свои у Wave только подключение
+# к хранилищу (сокет), порты, имена базы и пользователя и настройки Wave.
+ENV_KEEP_RE='^(DATABASE_URL|POSTGRES_USER|POSTGRES_DB|REDIS_.*|APP_PORT|METRICS_PORT|API_INSTANCES|FRONT_END_DOMAIN|SERVICE_SNI_VERIFICATION|WAVE_.*)$'
+
+import_env_from_backup() {   # файл копии
+    local file="$1" work entry k v cur shown=0
+    [[ "$file" == *.enc ]] && return 0
+    work=$(mktemp -d)
+    entry=$(tar -tzf "$file" 2>/dev/null | grep -E '(^|/)panel\.env$' | head -1)
+    [[ -n "$entry" ]] || entry=$(tar -tzf "$file" 2>/dev/null | grep -E '(^|/)\.env$' | grep -viE 'bot|sub' \
+        | awk -F/ '{ print NF "\t" $0 }' | sort -n | head -1 | cut -f2-)
+    if [[ -z "$entry" ]] || ! tar -xzf "$file" -C "$work" "$entry" 2>/dev/null; then rm -rf "$work"; return 0; fi
+    local -a keys=() vals=()
+    while IFS= read -r line; do
+        [[ "$line" =~ ^([A-Z][A-Z0-9_]*)=(.*)$ ]] || continue
+        k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
+        [[ "$k" =~ $ENV_KEEP_RE ]] && continue
+        grep -q "^${k}=" "${DIR}/.env" || continue
+        cur=$(grep -m1 "^${k}=" "${DIR}/.env" | cut -d= -f2-)
+        [[ "${cur//\"/}" == "${v//\"/}" ]] && continue
+        keys+=("$k"); vals+=("$v")
+    done < "${work}/${entry}"
+    rm -rf "$work"
+    (( ${#keys[@]} )) || return 0
+    echo -e "\nВ копии есть настройки старой панели, которые отличаются от этой:"
+    local i show
+    for i in "${!keys[@]}"; do
+        if [[ "${keys[$i]}" =~ SECRET|TOKEN|PASS|KEY ]]; then show="•••• (секрет)"; else show="${vals[$i]//\"/}"; fi
+        echo -e "  ${B}${keys[$i]}${N} = ${show}"; shown=1
+    done
+    hint "APP_SECRET из копии сохранит прежний вход администратора; пароль базы сменится и в самой базе."
+    (( shown )) || return 0
+    if ! yes_no "Перенести эти настройки в Wave?" y; then return 0; fi
+    cp -p "${DIR}/.env" "${DIR}/.env.before-restore"
+    local pg_user pg_db
+    pg_user=$(env_get POSTGRES_USER); pg_user="${pg_user:-postgres}"; pg_db=$(env_get POSTGRES_DB); pg_db="${pg_db:-postgres}"
+    for i in "${!keys[@]}"; do
+        if [[ "${keys[$i]}" == POSTGRES_PASSWORD ]]; then
+            local pw="${vals[$i]//\"/}"
+            # Пароль старой базы — и в самой базе, и в адресе подключения панели.
+            if [[ ! "$pw" =~ ^[A-Za-z0-9._~-]+$ ]]; then
+                warn "Пароль базы из копии со спецсимволами — оставляю пароль этого сервера (на данные это не влияет)."; continue
+            fi
+            if ! docker exec remnawave-db psql -U "$pg_user" -d "$pg_db" -c "ALTER USER \"${pg_user}\" PASSWORD '${pw}'" >/dev/null 2>&1; then
+                warn "Не удалось сменить пароль в базе — оставляю пароль этого сервера (на данные это не влияет)."; continue
+            fi
+            env_set POSTGRES_PASSWORD "$pw"
+            env_set DATABASE_URL "\"postgresql://${pg_user}:${pw}@remnawave-db:5432/${pg_db}\""
+            continue
+        fi
+        env_set "${keys[$i]}" "${vals[$i]}"
+    done
+    ok "Настройки перенесены (прежние — ${DIR}/.env.before-restore)."
+    local since; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    compose up -d --force-recreate remnawave >/dev/null 2>&1 || die "Панель не перезапустилась: cd ${DIR} && docker compose up -d"
+    wait_panel "$since" || exit 1
+    if printf '%s\n' "${keys[@]}" | grep -qx APP_SECRET; then
+        warn "Вход в панель сбросился (новый секрет). Войдите временным администратором и восстановите копию —"
+        hint "после восстановления вход будет прежним логином и паролем старой панели."
+    fi
+}
+
 # Положить файл копии в панель — восстановление делает сама панель (с проверкой и копией «до восстановления»).
 cmd_restore() {
     need_root; need_installed; need_running
@@ -574,6 +641,7 @@ cmd_restore() {
     fi
     [[ -f "$file" ]] || die "Нет такого файла: ${file}"
     [[ "$file" =~ \.(tar\.gz|tgz|tar\.gz\.enc)$ ]] || die "Нужен архив .tar.gz (или .tar.gz.enc — зашифрованная копия Wave)."
+    import_env_from_backup "$file"
     clean=$(basename "$file" | sed 's/[^A-Za-z0-9._-]/_/g')
     dest="upload-$(date -u +%Y%m%d%H%M%S)-${clean}"
     docker cp "$file" "remnawave:/var/lib/wave/backups/${dest}" >/dev/null 2>&1 || die "Не удалось передать файл в панель."

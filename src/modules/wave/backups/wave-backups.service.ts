@@ -948,7 +948,15 @@ export class WaveBackupsService {
         const admins = await this.prisma.admin.findMany();
         await withDatabase(databaseUrl, temp, async (client) => {
             await client.$transaction(async (tx) => {
-                await tx.$executeRawUnsafe('DELETE FROM passkeys');
+                // Копия Remnawave (или старой версии) может не иметь таблиц Wave и passkeys — их создадут
+                // миграции уже после восстановления. Чего нет, то и не трогаем.
+                const hasTable = async (name: string) => {
+                    const rows = await tx.$queryRawUnsafe<{ t: null | string }[]>(
+                        `SELECT to_regclass('public.${name}')::text AS t`,
+                    );
+                    return Boolean(rows[0]?.t);
+                };
+                if (await hasTable('passkeys')) await tx.$executeRawUnsafe('DELETE FROM passkeys');
                 await tx.$executeRawUnsafe('DELETE FROM admin');
                 for (const admin of admins) {
                     await tx.$executeRawUnsafe(
@@ -961,6 +969,7 @@ export class WaveBackupsService {
                         admin.updatedAt,
                     );
                 }
+                if (!(await hasTable('wave_settings'))) return;
                 const rows = await tx.$queryRawUnsafe<{ key: string; value: unknown }[]>(
                     `SELECT key, value FROM wave_settings WHERE key LIKE '${WAVE_ENV_ROW_PREFIX}%'`,
                 );
