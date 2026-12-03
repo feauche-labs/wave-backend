@@ -19,6 +19,7 @@ import { getWaveOriginalEnv } from './wave-env-overlay';
 import { tl } from './wave-language';
 import { WaveRestartService } from './wave-restart.service';
 import { withPremiumEmoji } from './wave-telegram-emoji';
+import { richSampleText, toRichHtml } from './wave-telegram-rich';
 
 export interface IWaveEnvItem {
     /** Значение есть (у секрета само значение не отдаём). */
@@ -151,6 +152,7 @@ export class WaveEnvService {
     public async sendTelegramTest(input: {
         chat?: unknown;
         proxy?: unknown;
+        rich?: unknown;
         token?: unknown;
         topic?: unknown;
     }): Promise<void> {
@@ -175,6 +177,37 @@ export class WaveEnvService {
         }
 
         const agent = proxy ? new ProxyAgent({ getProxyForUrl: () => proxy }) : undefined;
+        if (input.rich === true) {
+            // Образец расширенного оформления — тот же переводчик, что у настоящих уведомлений.
+            try {
+                await axios.post(
+                    `${apiRoot}/bot${token}/sendRichMessage`,
+                    {
+                        chat_id: chat,
+                        ...(topic ? { message_thread_id: Number(topic) } : {}),
+                        rich_message: {
+                            html: toRichHtml(richSampleText()),
+                            skip_entity_detection: true,
+                        },
+                    },
+                    { timeout: 10_000, httpAgent: agent, httpsAgent: agent },
+                );
+                return;
+            } catch (error) {
+                const description = axios.isAxiosError(error)
+                    ? ((error.response?.data as { description?: string } | undefined)
+                          ?.description ??
+                      error.code ??
+                      error.message)
+                    : String(error);
+                throw new BadRequestException(
+                    tl(
+                        `Telegram did not accept rich formatting: ${description}. Turn it off — notifications will come as usual.`,
+                        `Telegram не принял расширенное оформление: ${description}. Выключите его — уведомления будут приходить как обычно.`,
+                    ),
+                );
+            }
+        }
         try {
             await axios.post(
                 `${apiRoot}/bot${token}/sendMessage`,

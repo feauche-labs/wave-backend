@@ -25,6 +25,8 @@ export const WAVE_ENV_KEYS = {
     // и выключенные события — JSON { "user.created": false, … } поверх notifications-config.yml.
     WAVE_TELEGRAM_DEFAULT_CHAT: {},
     WAVE_NOTIFICATIONS_EVENTS: {},
+    // «Расширенное оформление»: заголовки и таблицы (sendRichMessage). Старые приложения Telegram его не показывают.
+    WAVE_TELEGRAM_RICH: {},
     // Вебхук
     WEBHOOK_ENABLED: {},
     WEBHOOK_URL: {},

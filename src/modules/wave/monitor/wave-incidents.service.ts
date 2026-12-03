@@ -18,6 +18,8 @@ export interface IWaveIncidentTelegram {
     chatId: string;
     lastReminderAt?: string;
     messageId: number;
+    /** Отправлено расширенным оформлением — правится тоже им. */
+    rich?: boolean;
     threadId?: number;
 }
 

@@ -86,7 +86,8 @@ export class WaveController {
     @Post('settings/telegram/test')
     @HttpCode(HttpStatus.OK)
     async testTelegram(
-        @Body() body: { chat?: unknown; proxy?: unknown; token?: unknown; topic?: unknown },
+        @Body()
+        body: { chat?: unknown; proxy?: unknown; rich?: unknown; token?: unknown; topic?: unknown },
     ): Promise<{ response: { sent: boolean } }> {
         await this.waveEnv.sendTelegramTest(body ?? {});
         return { response: { sent: true } };

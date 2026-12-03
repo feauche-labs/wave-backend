@@ -4,6 +4,7 @@ import { ProxyAgent } from 'proxy-agent';
 import { Injectable, Logger } from '@nestjs/common';
 
 import { withPremiumEmoji } from '../wave-telegram-emoji';
+import { isRichRefusal, toRichHtml } from '../wave-telegram-rich';
 import { IWaveIncidentTelegram } from './wave-incidents.service';
 
 /**
@@ -57,6 +58,29 @@ export class WaveMonitorTelegramService {
     private toggles: Record<string, unknown> | undefined;
     /** Чей чат: мониторинг пишет в чат нод, биллинг — в чат оплат (WaveBillingTelegramService). */
     protected readonly chatEnv: string = 'TELEGRAM_NOTIFY_NODES';
+    /** Чат отказался от расширенного оформления — до этого времени шлём ему обычные сообщения. */
+    private richOffUntil = new Map<string, number>();
+
+    /** Слать ли в этот чат расширенным оформлением (настройка «Расширенное оформление», без недавнего отказа). */
+    private richFor(chatId: string): boolean {
+        return (
+            process.env.WAVE_TELEGRAM_RICH === 'true' &&
+            (this.richOffUntil.get(chatId) ?? 0) < Date.now()
+        );
+    }
+
+    private richRefused(chatId: string, error: unknown): boolean {
+        if (!axios.isAxiosError(error)) return false;
+        const description = String(
+            (error.response?.data as { description?: string } | undefined)?.description ?? '',
+        );
+        if (!isRichRefusal(error.response?.status, description)) return false;
+        this.richOffUntil.set(chatId, Date.now() + 60 * 60_000);
+        this.logger.warn(
+            `Telegram did not accept rich formatting (${description || error.response?.status}) — plain messages to ${chatId} for an hour`,
+        );
+        return true;
+    }
 
     /** Включено ли сообщение этого вида (по умолчанию — да). */
     public isOn(event: TWaveTelegramEvent): boolean {
@@ -97,44 +121,73 @@ export class WaveMonitorTelegramService {
         const target = this.resolveTarget();
         if (!target) return null;
         const reply = opts.replyTo?.chatId === target.chatId ? opts.replyTo : null;
-        const payload: Record<string, unknown> = {
+        const common: Record<string, unknown> = {
             chat_id: target.chatId,
-            text: withPremiumEmoji(text),
-            parse_mode: 'HTML',
-            link_preview_options: { is_disabled: true },
             disable_notification: !!opts.silent,
         };
-        if (target.threadId) payload.message_thread_id = target.threadId;
+        if (target.threadId) common.message_thread_id = target.threadId;
         if (reply) {
-            payload.reply_parameters = {
+            common.reply_parameters = {
                 message_id: reply.messageId,
                 allow_sending_without_reply: true,
             };
         }
-        const { data } = await target.http.post<{ result?: { message_id?: number } }>(
-            '/sendMessage',
-            payload,
-        );
-        const messageId = data.result?.message_id;
+        let rich = false;
+        let data: { result?: { message_id?: number } } | undefined;
+        if (this.richFor(target.chatId)) {
+            try {
+                ({ data } = await target.http.post('/sendRichMessage', {
+                    ...common,
+                    rich_message: { html: toRichHtml(text), skip_entity_detection: true },
+                }));
+                rich = true;
+            } catch (error) {
+                if (!this.richRefused(target.chatId, error)) throw error;
+            }
+        }
+        if (!rich) {
+            ({ data } = await target.http.post('/sendMessage', {
+                ...common,
+                text: withPremiumEmoji(text),
+                parse_mode: 'HTML',
+                link_preview_options: { is_disabled: true },
+            }));
+        }
+        const messageId = data?.result?.message_id;
         if (!messageId) return null;
         return {
             chatId: target.chatId,
             messageId,
             ...(target.threadId ? { threadId: target.threadId } : {}),
+            ...(rich ? { rich: true } : {}),
         };
     }
 
     public async edit(ref: IWaveIncidentTelegram, text: string): Promise<void> {
         const target = this.resolveTarget();
         if (!target || ref.chatId !== target.chatId) return;
+        const plain = {
+            chat_id: ref.chatId,
+            message_id: ref.messageId,
+            text: withPremiumEmoji(text),
+            parse_mode: 'HTML',
+            link_preview_options: { is_disabled: true },
+        };
         try {
-            await target.http.post('/editMessageText', {
-                chat_id: ref.chatId,
-                message_id: ref.messageId,
-                text: withPremiumEmoji(text),
-                parse_mode: 'HTML',
-                link_preview_options: { is_disabled: true },
-            });
+            // Сообщение в новом виде правим тоже в новом виде; не вышло — обычным текстом.
+            if (ref.rich) {
+                try {
+                    await target.http.post('/editMessageText', {
+                        chat_id: ref.chatId,
+                        message_id: ref.messageId,
+                        rich_message: { html: toRichHtml(text), skip_entity_detection: true },
+                    });
+                    return;
+                } catch (error) {
+                    if (!this.richRefused(target.chatId, error)) throw error;
+                }
+            }
+            await target.http.post('/editMessageText', plain);
         } catch (error) {
             // «message is not modified» — текст не поменялся, это не ошибка.
             const description = axios.isAxiosError(error)
