@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.1](https://github.com/feauche-labs/wave-backend/compare/v1.3.0...v1.3.1) (2026-12-03)
+
+
+### Исправлено
+
+* wave.sh не сыплет ошибками, если папку терминала удалили; внешний вид панели 1.3.0 ([12812dd](https://github.com/feauche-labs/wave-backend/commit/12812ddc3c7c830d9bff9dd18126a2258a11c60b))
+
 ## [1.3.0](https://github.com/feauche-labs/wave-backend/compare/v1.2.0...v1.3.0) (2026-12-03)
 
 
