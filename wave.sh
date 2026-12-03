@@ -9,6 +9,9 @@
 # тогда панель открывается только через туннель SSH с вашего компьютера, а домен подключается позже:
 # wave domain.
 set -uo pipefail
+# Папку, где стоит терминал, удалили (например, после wave uninstall) — уходим в корень, иначе каждый запуск
+# docker пишет «getcwd: cannot access parent directories».
+pwd -P >/dev/null 2>&1 || cd / 2>/dev/null
 
 WAVE_REPO="feauche-labs/wave-backend"
 RAW="https://raw.githubusercontent.com/${WAVE_REPO}/main"
