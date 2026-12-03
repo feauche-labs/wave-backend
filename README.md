@@ -16,7 +16,6 @@ Wave состоит из четырёх репозиториев:
 Ниже — как поставить панель. Ноду и страницу подписки ставят по инструкциям в их репозиториях.
 
 - [Что понадобится](#что-понадобится)
-- [Ключи GitHub](#ключи-github)
 - [Установка с нуля](#установка-с-нуля)
 - [Переход с Remnawave](#переход-с-remnawave)
 - [Обновление](#обновление)
@@ -29,27 +28,9 @@ Wave состоит из четырёх репозиториев:
   Не меньше 2 ГБ памяти и 2 ядер.
 - Домен для панели (например, `panel.example.com`) с записью A на адрес сервера.
 - Свободные порты 80 и 443 — на них встанет Caddy и сам получит сертификат.
-- Два ключа GitHub (ниже). Образы и репозитории закрытые, без ключей сервер их не скачает.
 
 Wave и Remnawave на одном сервере вместе не работают: у них одинаковые имена контейнеров и томов. Если на сервере
 уже стоит Remnawave — см. [Переход с Remnawave](#переход-с-remnawave).
-
-## Ключи GitHub
-
-Оба ключа создаются на GitHub: аватар → **Settings** → **Developer settings** → **Personal access tokens**.
-
-**Ключ 1 — чтение файлов и версий.** Раздел **Fine-grained tokens** → **Generate new token**:
-
-- **Resource owner** — `feauche-labs`;
-- **Repository access** → **Only select repositories** → `wave-backend`, `wave-node`, `wave-subscription-page`;
-- **Permissions** → **Repository permissions** → **Contents** → **Read-only**.
-
-Этим ключом сервер скачает файлы установки, а панель раз в час проверяет, вышла ли новая версия Wave.
-
-**Ключ 2 — скачивание образов.** Раздел **Tokens (classic)** → **Generate new token (classic)** → отметить
-только **read:packages**. Хранилище образов GitHub понимает только такие ключи.
-
-Сохраните оба ключа: GitHub показывает их один раз.
 
 ## Установка с нуля
 
@@ -65,25 +46,14 @@ curl -fsSL https://get.docker.com | sh
 
 ```bash
 mkdir -p /opt/wave && cd /opt/wave
-KEY1="вставьте_ключ_1"
-for pair in docker-compose-prod.yml:docker-compose.yml .env.sample:.env; do
-  curl -fsSL -H "Authorization: Bearer $KEY1" -H "Accept: application/vnd.github.raw" \
-    "https://api.github.com/repos/feauche-labs/wave-backend/contents/${pair%%:*}" -o "${pair#*:}"
-done
+curl -fsSL -o docker-compose.yml https://raw.githubusercontent.com/feauche-labs/wave-backend/main/docker-compose-prod.yml
+curl -fsSL -o .env https://raw.githubusercontent.com/feauche-labs/wave-backend/main/.env.sample
 ls -la
 ```
 
 Должны появиться `docker-compose.yml` и `.env`.
 
-**3. Вход в хранилище образов**
-
-```bash
-echo "вставьте_ключ_2" | docker login ghcr.io -u ВАШ_ЛОГИН_НА_GITHUB --password-stdin
-```
-
-Должно ответить `Login Succeeded`. Docker запомнит вход, повторять при обновлениях не нужно.
-
-**4. Настройки (`.env`)**
+**3. Настройки (`.env`)**
 
 Пароли и секреты — случайные, одной командой:
 
@@ -97,14 +67,12 @@ sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$pw/" .env
 sed -i "s|^DATABASE_URL=.*|DATABASE_URL=\"postgresql://postgres:$pw@remnawave-db:5432/postgres\"|" .env
 ```
 
-Домен панели и ключ 1 (вместо `panel.example.com` — свой домен):
+Домен панели (вместо `panel.example.com` — свой домен):
 
 ```bash
 DOMAIN="panel.example.com"
-KEY1="вставьте_ключ_1"
 sed -i "s/^PANEL_DOMAIN=.*/PANEL_DOMAIN=$DOMAIN/" .env
 sed -i "s|^SUB_PUBLIC_DOMAIN=.*|SUB_PUBLIC_DOMAIN=$DOMAIN/api/sub|" .env
-sed -i "s/^WAVE_GITHUB_TOKEN=.*/WAVE_GITHUB_TOKEN=$KEY1/" .env
 grep -E "^(PANEL_DOMAIN|SUB_PUBLIC_DOMAIN)=" .env
 ```
 
@@ -115,7 +83,7 @@ grep -E "^(PANEL_DOMAIN|SUB_PUBLIC_DOMAIN)=" .env
 Telegram-уведомления, вебхук и оповещения об окончании подписки настраиваются потом в самой панели
 (**Настройки**), в `.env` их трогать не нужно.
 
-**5. Caddy — защищённый вход по домену**
+**4. Caddy — защищённый вход по домену**
 
 Панель открывается только через HTTPS-прокси. Caddy получает сертификат сам.
 
@@ -146,7 +114,7 @@ docker compose up -d
 Если на сервере уже есть nginx или другой прокси — Caddy не нужен: направьте домен на `127.0.0.1:3000` и
 передавайте заголовки `X-Forwarded-For` и `X-Forwarded-Proto: https`.
 
-**6. Запуск панели**
+**5. Запуск панели**
 
 ```bash
 cd /opt/wave
@@ -156,7 +124,7 @@ docker compose up -d && docker compose logs -f -t remnawave
 Первый запуск — около минуты: панель создаёт базу. Готово, когда в журнале появится
 `Nest application successfully started`. Выйти из журнала — `Ctrl+C` (панель продолжит работать).
 
-**7. Администратор**
+**6. Администратор**
 
 Сразу откройте `https://ваш-домен` и зарегистрируйте администратора: **первый, кто откроет панель, становится
 администратором**. Пароль — не короче 24 знаков, с большими и маленькими буквами и цифрами. Дальше панель сама
@@ -186,9 +154,7 @@ ls -lh /root/before-wave-*.sql.gz
 Файл должен быть не пустым (обычно мегабайты). Если в `.env` другой `POSTGRES_USER` — подставьте его вместо
 `postgres`.
 
-**2. Вход в хранилище образов** — как в [шаге 3 установки](#установка-с-нуля), ключом 2.
-
-**3. Образ Wave вместо Remnawave**
+**2. Образ Wave вместо Remnawave**
 
 ```bash
 cd /opt/remnawave
@@ -200,7 +166,7 @@ grep -n "image:" docker-compose.yml
 В выводе у панели должен стоять `ghcr.io/feauche-labs/wave-backend:stable`. Строку базы (`postgres:…`) не меняйте:
 у базы остаётся прежняя версия.
 
-**4. Папка для резервных копий.** Откройте файл: `nano docker-compose.yml`.
+**3. Папка для резервных копий.** Откройте файл: `nano docker-compose.yml`.
 
 В службе `remnawave` в список `volumes:` добавьте строку (с тем же отступом, что соседние):
 
@@ -219,7 +185,7 @@ grep -n "image:" docker-compose.yml
 Сохранить — `Ctrl+O`, `Enter`, выйти — `Ctrl+X`. Проверка, что файл без ошибок: `docker compose config -q`
 (ничего не выводит — значит всё верно).
 
-**5. Запуск**
+**4. Запуск**
 
 ```bash
 docker compose pull && docker compose up -d && docker compose logs -f -t remnawave
@@ -282,8 +248,6 @@ docker compose pull && docker compose down && docker compose up -d && docker com
 
 | Что видно                                       | Что делать                                                                                   |
 | ----------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `unauthorized` или `denied` при скачивании образа | Нет входа в хранилище или у ключа 2 нет `read:packages` — повторите `docker login ghcr.io`. |
-| `curl: (22) … 404` при скачивании файлов         | У ключа 1 нет доступа к репозиторию или нет права Contents → Read-only.                      |
 | Браузер показывает ошибку 502                   | Панель ещё запускается или упала: `docker compose logs -t remnawave` в `/opt/wave`.          |
 | Сертификат не выдаётся                          | Запись A домена не указывает на сервер или закрыт порт 80: `docker logs caddy`.               |
 | Забыли пароль администратора                    | `docker exec -it remnawave cli` → «Reset superadmin», затем зарегистрироваться заново.       |

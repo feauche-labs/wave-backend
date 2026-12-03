@@ -47,21 +47,21 @@ jobs:
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
           echo "BUILD_TIME=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_ENV"
       - name: Frontend archive from wave-frontend
-        # Внешний вид панели — релиз wave-frontend из frontend-version.txt. Репозиторий закрытый,
-        # поэтому нужен секрет WAVE_GITHUB_TOKEN (ключ только на чтение wave-frontend). Dockerfile
-        # Remnawave качает архив по FRONTEND_URL — даём ему временную ссылку GitHub на файл релиза.
+        # Внешний вид панели — релиз wave-frontend из frontend-version.txt. Dockerfile Remnawave качает
+        # архив по FRONTEND_URL — даём ему временную ссылку GitHub на файл релиза. Открытый wave-frontend
+        # читается встроенным ключом сборки; закрытый — только с секретом WAVE_GITHUB_TOKEN (чтение wave-frontend).
         env:
-          GH_TOKEN: ${{ secrets.WAVE_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.WAVE_GITHUB_TOKEN || github.token }}
         run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::error::Нет секрета WAVE_GITHUB_TOKEN — без него не скачать внешний вид из wave-frontend"
-            exit 1
-          fi
           tag=$(tr -d '[:space:]' < frontend-version.txt)
           repo="${GITHUB_REPOSITORY_OWNER}/wave-frontend"
-          asset=$(gh api "repos/$repo/releases/tags/$tag" --jq '.assets[] | select(.name == "remnawave-frontend.zip") | .url')
+          if ! release=$(gh api "repos/$repo/releases/tags/$tag" 2>&1); then
+            echo "::error::Не открыть релиз $tag в wave-frontend: $release. Если wave-frontend закрытый — добавьте секрет WAVE_GITHUB_TOKEN (ключ на чтение wave-frontend) или откройте репозиторий."
+            exit 1
+          fi
+          asset=$(jq -r '.assets[] | select(.name == "remnawave-frontend.zip") | .url' <<<"$release")
           if [ -z "$asset" ]; then
-            echo "::error::В релизе $tag репозитория wave-frontend нет remnawave-frontend.zip"
+            echo "::error::В релизе $tag репозитория wave-frontend нет remnawave-frontend.zip — сначала дождитесь (или перезапустите) сборку wave-frontend"
             exit 1
           fi
           url=$(curl -fsS -o /dev/null -w '%{redirect_url}' -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/octet-stream' "$asset")

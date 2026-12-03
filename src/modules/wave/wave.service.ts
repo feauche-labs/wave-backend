@@ -13,10 +13,10 @@ const RETRY_AFTER_MS = 10 * 60 * 1000;
 export interface WaveAbout {
     /** Версия Wave, которая сейчас работает. */
     version: string;
-    /** Последний релиз Wave на GitHub; null — не проверяли (нет токена) или GitHub не ответил. */
+    /** Последний релиз Wave на GitHub; null — GitHub не ответил (или репозиторий закрыт, а ключа нет). */
     latest: string | null;
     updateAvailable: boolean;
-    /** false — WAVE_GITHUB_TOKEN не задан: о новых версиях Wave панель не узнаёт. */
+    /** false — GitHub не ответил о выпусках Wave (закрытый репозиторий без WAVE_GITHUB_TOKEN или нет сети). */
     updatesEnabled: boolean;
     remnawave: {
         /** Версия Remnawave, из которой собрана эта Wave (номер в package.json). */
@@ -51,7 +51,8 @@ export class WaveService {
             version,
             latest: latest.wave,
             updateAvailable: isNewer(latest.wave, version),
-            updatesEnabled: Boolean(token),
+            // Открытый репозиторий отвечает и без ключа; ключ нужен, только если репозиторий закрыт.
+            updatesEnabled: latest.wave !== null,
             remnawave: { base, latest: latest.remnawave },
         };
     }
@@ -85,7 +86,7 @@ export class WaveService {
 
     private async fetchLatest(token: string | undefined): Promise<LatestReleases> {
         const [wave, remnawave] = await Promise.all([
-            token ? this.latestRelease(WAVE_GITHUB.backend, token) : Promise.resolve(null),
+            this.latestRelease(WAVE_GITHUB.backend, token),
             this.latestRelease(REMNAWAVE_GITHUB_BACKEND),
         ]);
 
@@ -93,7 +94,7 @@ export class WaveService {
             wave,
             remnawave,
             checkedAt: Date.now(),
-            ok: (!token || wave !== null) && remnawave !== null,
+            ok: wave !== null && remnawave !== null,
         };
     }
 
