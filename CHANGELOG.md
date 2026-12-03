@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.0](https://github.com/feauche-labs/wave-backend/compare/v1.1.1...v1.2.0) (2026-12-03)
+
+
+### Добавлено
+
+* wave — консоль Remnawave, проверка сервера, копия и восстановление, остановка и запуск, правка настроек, новая версия в меню ([5ecd3d0](https://github.com/feauche-labs/wave-backend/commit/5ecd3d0afcbe8fa74c3c5e82a42ca3729af49d71))
+* установка Wave одной командой — скрипт wave.sh и команда wave (домен, обновление, логи, туннель) ([171c5a1](https://github.com/feauche-labs/wave-backend/commit/171c5a14e8bffbadecc146645ef3c327f9ca1e29))
+
 ## [1.1.1](https://github.com/feauche-labs/wave-backend/compare/v1.1.0...v1.1.1) (2026-12-03)
 
 
