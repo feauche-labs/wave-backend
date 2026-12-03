@@ -47,6 +47,7 @@ import {
 } from '../wave-env';
 import { tl } from '../wave-language';
 import { WaveRestartService } from '../wave-restart.service';
+import { withPremiumEmoji } from '../wave-telegram-emoji';
 import {
     decryptBackup,
     encryptBackup,
@@ -562,7 +563,7 @@ export class WaveBackupsService {
             const form = new FormData();
             form.append('chat_id', target.chat);
             if (target.topic) form.append('message_thread_id', String(target.topic));
-            form.append('caption', lines.join('\n'));
+            form.append('caption', withPremiumEmoji(lines.join('\n')));
             form.append('parse_mode', 'HTML');
             form.append(
                 'document',

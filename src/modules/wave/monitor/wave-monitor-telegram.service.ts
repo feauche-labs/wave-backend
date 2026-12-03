@@ -3,6 +3,7 @@ import { ProxyAgent } from 'proxy-agent';
 
 import { Injectable, Logger } from '@nestjs/common';
 
+import { withPremiumEmoji } from '../wave-telegram-emoji';
 import { IWaveIncidentTelegram } from './wave-incidents.service';
 
 /**
@@ -98,7 +99,7 @@ export class WaveMonitorTelegramService {
         const reply = opts.replyTo?.chatId === target.chatId ? opts.replyTo : null;
         const payload: Record<string, unknown> = {
             chat_id: target.chatId,
-            text,
+            text: withPremiumEmoji(text),
             parse_mode: 'HTML',
             link_preview_options: { is_disabled: true },
             disable_notification: !!opts.silent,
@@ -130,7 +131,7 @@ export class WaveMonitorTelegramService {
             await target.http.post('/editMessageText', {
                 chat_id: ref.chatId,
                 message_id: ref.messageId,
-                text,
+                text: withPremiumEmoji(text),
                 parse_mode: 'HTML',
                 link_preview_options: { is_disabled: true },
             });

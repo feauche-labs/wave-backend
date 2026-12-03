@@ -18,6 +18,7 @@ import {
 import { getWaveOriginalEnv } from './wave-env-overlay';
 import { tl } from './wave-language';
 import { WaveRestartService } from './wave-restart.service';
+import { withPremiumEmoji } from './wave-telegram-emoji';
 
 export interface IWaveEnvItem {
     /** Значение есть (у секрета само значение не отдаём). */
@@ -180,9 +181,11 @@ export class WaveEnvService {
                 {
                     chat_id: chat,
                     ...(topic ? { message_thread_id: Number(topic) } : {}),
-                    text: tl(
-                        '✅ <b>Wave</b>: test message. Notifications will come here.',
-                        '✅ <b>Wave</b>: проверочное сообщение. Уведомления будут приходить сюда.',
+                    text: withPremiumEmoji(
+                        tl(
+                            '✅ <b>Wave</b>: test message. Notifications will come here.',
+                            '✅ <b>Wave</b>: проверочное сообщение. Уведомления будут приходить сюда.',
+                        ),
                     ),
                     parse_mode: 'HTML',
                 },
