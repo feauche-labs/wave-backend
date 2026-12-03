@@ -636,7 +636,11 @@ import_env_from_backup() {   # файл копии [norestart]
 # переноса секрета войти можно только её логином). Перед заливкой — копия текущей базы; не вышло — она же обратно.
 cmd_restore() {
     need_root; need_installed
-    local file="${1:-}"
+    local live="" file=""
+    while (( $# )); do
+        case "$1" in --live) live=1 ;; *) file="$1" ;; esac
+        shift
+    done
     if [[ -z "$file" ]]; then
         echo -e "Файл копии на этом сервере: копия Wave или скрипта remnawave.sh (DigneZzZ), .tar.gz"
         hint "Перенести файл с компьютера: scp ./копия.tar.gz root@$(server_ip):/opt/wave/backups/"
@@ -731,6 +735,31 @@ cmd_restore() {
     fi
     rm -rf "$work"
     ok "База из копии залита."
+
+    # Безопасный запуск: то, что столкнулось бы со старой панелью, выключаем — и говорим, что выключено.
+    local -a off=()
+    if [[ -z "$live" ]]; then
+        local nodes n k row
+        nodes=$(docker exec remnawave-db psql -U "$user" -d "$db" -tA \
+            -c "UPDATE nodes SET is_disabled = true WHERE is_disabled = false RETURNING uuid::text" 2>/dev/null | grep -E '^[0-9a-f-]{36}$')
+        if [[ -n "$nodes" ]]; then
+            printf '%s\n' "$nodes" > "${DIR}/.restore-disabled-nodes"; chmod 600 "${DIR}/.restore-disabled-nodes"
+            n=$(wc -l <<<"$nodes" | tr -d ' ')
+            off+=("Ноды (${n} шт.) — иначе новая панель забрала бы их у старой. Включить разом: ${B}wave nodes-on${N} (сначала остановите старую панель)")
+        fi
+        for k in IS_TELEGRAM_NOTIFICATIONS_ENABLED WEBHOOK_ENABLED; do
+            # Настройку из панели (поверх .env) тоже — иначе она включила бы обратно.
+            row=$(docker exec remnawave-db psql -U "$user" -d "$db" -tA -c "UPDATE wave_settings SET value = '\"false\"'::jsonb WHERE key = 'env:${k}' AND value::text <> '\"false\"' RETURNING key" 2>/dev/null)
+            if [[ "$(env_get "$k")" == true || -n "$row" ]]; then
+                env_set "$k" false
+                if [[ "$k" == WEBHOOK_ENABLED ]]; then
+                    off+=("Вебхук — иначе ваш бот получал бы события от двух панелей. Включить: Настройки → Уведомления → Вебхук")
+                else
+                    off+=("Уведомления в Telegram — иначе сообщения шли бы в ваши чаты от двух панелей. Включить: Настройки → Уведомления")
+                fi
+            fi
+        done
+    fi
     local since; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     info "Запускаю панель (она догонит структуру базы до Wave — около минуты)..."
     compose up -d --force-recreate remnawave >/dev/null 2>&1 || die "Панель не запустилась: cd ${DIR} && docker compose up -d"
@@ -738,6 +767,30 @@ cmd_restore() {
     echo ""
     ok "${B}Восстановлено.${N} Входите логином и паролем старой панели."
     hint "Прежняя база этого сервера сохранена: ${safety}"
+    if (( ${#off[@]} )); then
+        echo ""
+        warn "Чтобы не мешать старой панели, выключено:"
+        local item; for item in "${off[@]}"; do echo -e "    • ${item}"; done
+        hint "Всё остальное — как в копии. Переезжаете насовсем: остановите старую панель и включите выключенное."
+        hint "Восстановить без выключения: wave restore --live <файл>"
+    fi
+}
+
+# Включить ноды, которые выключил wave restore (и только их).
+cmd_nodes_on() {
+    need_root; need_installed
+    local f="${DIR}/.restore-disabled-nodes" user db ids
+    [[ -s "$f" ]] || die "Нет нод, выключенных при восстановлении. Включаются и в панели: Ноды → нода → «Включить»."
+    warn "Ноды перейдут к этой панели. Старая панель должна быть уже остановлена — иначе они будут метаться между двумя."
+    yes_no "Включить $(wc -l < "$f" | tr -d ' ') нод(ы)?" n || exit 0
+    user=$(env_get POSTGRES_USER); user="${user:-postgres}"; db=$(env_get POSTGRES_DB); db="${db:-postgres}"
+    ids=$(grep -E '^[0-9a-f-]{36}$' "$f" | sed "s/.*/'&'/" | paste -sd, -)
+    docker exec remnawave-db psql -U "$user" -d "$db" -q -c "UPDATE nodes SET is_disabled = false WHERE uuid IN (${ids})" >/dev/null 2>&1 \
+        || die "Не удалось включить ноды."
+    rm -f "$f"
+    local since; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    compose restart remnawave >/dev/null 2>&1
+    wait_panel "$since" && ok "Ноды включены — через минуту-две они будут онлайн (Ноды в панели)."
 }
 
 cmd_tunnel() {
@@ -782,7 +835,9 @@ Wave — управление панелью
   wave stop | start     остановить / запустить панель
   wave cli              консоль Remnawave: сброс пароля администратора и прочее
   wave backup           резервная копия сейчас (база + настройки) — в ${DIR}/backups и в панель
-  wave restore [файл]   передать копию (Wave или remnawave.sh) в панель для восстановления
+  wave restore [файл]   восстановить копию (Wave или remnawave.sh) 1 в 1; ноды, Telegram и вебхук
+                        выключаются, чтобы не мешать старой панели (--live — не выключать)
+  wave nodes-on         включить ноды, выключенные при восстановлении
   wave domain [домен]   подключить или сменить домен панели и адрес подписок
   wave tunnel           как войти в панель через туннель SSH (без домена)
   wave edit             изменить настройки (.env) и перезапустить
@@ -814,6 +869,7 @@ cmd_menu() {
         echo -e "  ${GR}Настройки${N}"
         echo "  11) Изменить настройки (.env)"
         echo "  12) Изменить docker-compose.yml"
+        [[ -s "${DIR}/.restore-disabled-nodes" ]] && echo "  13) Включить ноды, выключенные при восстановлении"
         echo ""
         echo "  99) Удалить Wave"
         echo "   0) Выход"
@@ -832,6 +888,7 @@ cmd_menu() {
             10) cmd_tunnel ;;
             11) cmd_edit ;;
             12) cmd_edit_compose ;;
+            13) cmd_nodes_on ;;
             99) cmd_uninstall; exit 0 ;;
             0|q|"") exit 0 ;;
             *) continue ;;
@@ -851,7 +908,8 @@ case "${1:-}" in
     stop)         cmd_stop ;;
     cli|console)  cmd_cli ;;
     backup)       cmd_backup ;;
-    restore)      shift; cmd_restore "${1:-}" ;;
+    restore)      shift; cmd_restore "$@" ;;
+    nodes-on)     cmd_nodes_on ;;
     domain)       shift; cmd_domain "${1:-}" ;;
     tunnel)       cmd_tunnel ;;
     edit)         cmd_edit ;;
