@@ -332,8 +332,8 @@ cmd_domain() {
     caddy_up || die "Caddy не запустился: docker logs caddy"
     wait_panel "$since" || exit 1
     info "Жду сертификат для ${domain}..."
-    local i code=""
-    for i in $(seq 1 30); do
+    local code=""
+    for _ in $(seq 1 30); do
         code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 --resolve "${domain}:443:127.0.0.1" "https://${domain}/" 2>/dev/null || true)
         [[ "$code" =~ ^[23] ]] && break
         sleep 3
@@ -384,12 +384,25 @@ cmd_restart() {
     wait_panel "$since"
 }
 
+# Последний выпуск Wave на GitHub (пусто — GitHub не ответил).
+latest_version() {
+    local j; j=$(curl -fsS --max-time 5 "https://api.github.com/repos/${WAVE_REPO}/releases/latest" 2>/dev/null) || return 0
+    sed -nE 's/.*"tag_name": *"v?([^"]+)".*/\1/p' <<<"$j" | head -1
+}
+running() { [[ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" == true ]]; }
+need_running() { running remnawave || die "Панель не запущена. Запустить: wave start"; }
+
 cmd_status() {
     need_installed
-    local domain sub st
+    local domain sub st cur new
     domain=$(env_get PANEL_DOMAIN); sub=$(env_get SUB_PUBLIC_DOMAIN)
+    cur=$(panel_version); new=$(latest_version)
     echo -e "\n${B}Wave${N}  ${GR}${DIR}${N}"
-    echo -e "  Версия:          $(panel_version || true)"
+    if [[ -n "$new" && -n "$cur" && "$new" != "$cur" ]]; then
+        echo -e "  Версия:          ${cur}  ${Y}→ вышла ${new}: wave update${N}"
+    else
+        echo -e "  Версия:          ${cur:-—}${new:+ ${GR}(последняя)${N}}"
+    fi
     if [[ "$domain" == localhost || -z "$domain" ]]; then
         echo -e "  Домен:           ${Y}пока нет${N} ${GR}(вход через туннель: wave tunnel; подключить: wave domain)${N}"
     else
@@ -405,11 +418,177 @@ cmd_status() {
     echo ""
 }
 
+cmd_check() {
+    need_installed
+    local bad=0 domain ip dip days end free mem s
+    echo -e "\n${B}Проверка сервера и панели${N}\n"
+    for s in remnawave remnawave-db remnawave-redis caddy; do
+        if running "$s"; then ok "Контейнер ${s} работает."; else fail "Контейнер ${s} не работает."; bad=1; fi
+    done
+    if curl -fsS --max-time 5 "http://127.0.0.1:$(env_get METRICS_PORT | grep -E '^[0-9]+$' || echo 3001)/health" >/dev/null 2>&1; then
+        ok "Панель отвечает."
+    else
+        fail "Панель не отвечает — журнал: wave logs"; bad=1
+    fi
+    s=$(docker exec remnawave-redis valkey-cli -s /var/run/valkey/valkey.sock CONFIG GET appendonly 2>/dev/null | tail -1)
+    if [[ "$s" == yes ]]; then ok "Хранилище сохраняет данные на диск (нужно Limiter в автоматическом режиме)."
+    else warn "Хранилище не сохраняет данные на диск — автоматический режим Limiter не включится."; fi
+    domain=$(env_get PANEL_DOMAIN)
+    if [[ "$domain" == localhost || -z "$domain" ]]; then
+        warn "Домен не подключён — панель доступна только через туннель (wave tunnel). Подключить: wave domain"
+    else
+        ip=$(server_ip); dip=$(domain_ip "$domain")
+        if [[ "$dip" == "$ip" ]]; then ok "${domain} указывает на этот сервер."
+        else fail "${domain} указывает на ${dip:-никакой адрес}, а сервер — ${ip}."; bad=1; fi
+        end=$(echo | timeout 8 openssl s_client -connect 127.0.0.1:443 -servername "$domain" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
+        if [[ -n "$end" ]]; then
+            days=$(( ( $(date -d "$end" +%s) - $(date +%s) ) / 86400 ))
+            if (( days > 14 )); then ok "Сертификат ${domain} действует ещё ${days} дн. (Caddy продлевает сам)."
+            else warn "Сертификат ${domain} истекает через ${days} дн. — проверьте: docker logs caddy --tail 30"; fi
+        else
+            fail "Сертификат для ${domain} не получен — docker logs caddy --tail 30"; bad=1
+        fi
+    fi
+    free=$(df -Pm / | awk 'NR == 2 { print $4 }')
+    if (( free > 3072 )); then ok "Свободно на диске: $(( free / 1024 )) ГБ."
+    else warn "На диске мало места: ${free} МБ."; bad=1; fi
+    mem=$(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo)
+    if (( mem > 300 )); then ok "Свободно памяти: ${mem} МБ."
+    else warn "Мало свободной памяти: ${mem} МБ."; fi
+    s=$(latest_version)
+    if [[ -n "$s" && "$s" != "$(panel_version)" ]]; then warn "Вышла новая версия Wave ${s} — wave update"
+    elif [[ -n "$s" ]]; then ok "Стоит последняя версия Wave ($s)."; fi
+    echo ""
+    if (( bad )); then warn "Есть замечания — см. выше."; else ok "Всё в порядке."; fi
+}
+
+cmd_start() {
+    need_root; need_installed
+    local since; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    info "Запускаю панель..."
+    compose up -d >/dev/null 2>&1 || die "Не запустилась: cd ${DIR} && docker compose up -d"
+    caddy_up || warn "Caddy не запустился: docker logs caddy"
+    if started_after "$since"; then wait_panel "$since"; else ok "Панель уже работала."; fi
+}
+
+cmd_stop() {
+    need_root; need_installed
+    warn "Панель и выдача подписок остановятся. VPN у пользователей продолжит работать — ноды без панели не отключаются."
+    yes_no "Остановить панель?" n || exit 0
+    compose stop >/dev/null 2>&1 && ok "Панель остановлена. Запустить: wave start"
+}
+
+cmd_cli() {
+    need_root; need_installed; need_running
+    echo -e "${GR}Консоль Remnawave: сброс пароля администратора, сертификаты и прочее. Выход — пункт Exit или Ctrl+C.${N}"
+    docker exec -it remnawave cli
+}
+
+edit_file() {   # файл
+    local editor="${EDITOR:-}"
+    if [[ -z "$editor" ]]; then
+        if command -v nano >/dev/null 2>&1; then editor="nano"; else editor="vi"; fi
+    fi
+    "$editor" "$1"
+}
+
+cmd_edit() {
+    need_root; need_installed
+    local before; before=$(sha256sum "${DIR}/.env")
+    cp -p "${DIR}/.env" "${DIR}/.env.before-edit"
+    edit_file "${DIR}/.env"
+    if [[ "$(sha256sum "${DIR}/.env")" == "$before" ]]; then rm -f "${DIR}/.env.before-edit"; ok "Ничего не изменено."; return 0; fi
+    ok "Настройки сохранены (прежние — ${DIR}/.env.before-edit)."
+    if yes_no "Перезапустить панель, чтобы они применились?" y; then
+        local since; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        compose up -d --force-recreate remnawave >/dev/null 2>&1 || die "Не перезапустилась: cd ${DIR} && docker compose up -d"
+        wait_panel "$since"
+    fi
+}
+
+cmd_edit_compose() {
+    need_root; need_installed
+    local f="${DIR}/docker-compose.yml" before err
+    before=$(sha256sum "$f"); cp -p "$f" "${f}.before-edit"
+    while true; do
+        edit_file "$f"
+        [[ "$(sha256sum "$f")" == "$before" ]] && { rm -f "${f}.before-edit"; ok "Ничего не изменено."; return 0; }
+        if err=$(compose config -q 2>&1); then break; fi
+        fail "Docker не принимает файл:"; echo "$err" | tail -3 | sed 's/^/    /'
+        if yes_no "Открыть ещё раз и исправить? (нет — вернуть как было)" y; then continue; fi
+        cp -p "${f}.before-edit" "$f"; ok "Вернул файл как был."; return 1
+    done
+    ok "Файл сохранён (прежний — ${f}.before-edit)."
+    if yes_no "Применить сейчас (контейнеры пересоздадутся, панель недоступна полминуты)?" y; then
+        local since; since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        compose up -d --remove-orphans >/dev/null 2>&1 || die "Не применилось: cd ${DIR} && docker compose up -d"
+        if started_after "$since"; then wait_panel "$since"; fi
+    fi
+}
+
+# Копия в формате Wave (база + настройки) — её же понимает восстановление в панели.
+cmd_backup() {
+    need_root; need_installed
+    running remnawave-db || die "База не запущена: wave start"
+    local stamp name work out user db
+    stamp=$(date -u +%Y%m%d%H%M%S); name="wave-${stamp}-manual.tar.gz"; out="${DIR}/backups"
+    user=$(env_get POSTGRES_USER); db=$(env_get POSTGRES_DB)
+    mkdir -p "$out"; chmod 700 "$out"
+    work=$(mktemp -d)
+    info "Снимаю копию базы..."
+    if ! docker exec remnawave-db pg_dump -U "${user:-postgres}" -d "${db:-postgres}" -Fc > "${work}/database.dump" 2>"${work}/err" \
+        || [[ ! -s "${work}/database.dump" ]]; then
+        fail "Копия базы не снялась:"; tail -3 "${work}/err" | sed 's/^/    /'; rm -rf "$work"; return 1
+    fi
+    install -m 0600 "${DIR}/.env" "${work}/panel.env"
+    cat > "${work}/wave-backup.json" <<EOF
+{
+  "format": "wave-backup",
+  "version": 1,
+  "createdAt": "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)",
+  "kind": "manual",
+  "wave": { "version": "$(panel_version)" },
+  "database": { "file": "database.dump", "format": "custom", "name": "${db:-postgres}" },
+  "envFile": "panel.env"
+}
+EOF
+    rm -f "${work}/err"
+    tar -czf "${out}/${name}" -C "$work" . && chmod 600 "${out}/${name}"
+    rm -rf "$work"
+    ok "Копия: ${B}${out}/${name}${N} ($(du -h "${out}/${name}" | cut -f1))"
+    if running remnawave && docker cp "${out}/${name}" "remnawave:/var/lib/wave/backups/${name}" >/dev/null 2>&1; then
+        docker exec remnawave chmod 600 "/var/lib/wave/backups/${name}" >/dev/null 2>&1 || true
+        hint "Она же — в панели: Настройки → Резервные копии."
+    fi
+    hint "В копии и настройки панели с паролями — храните её в надёжном месте."
+}
+
+# Положить файл копии в панель — восстановление делает сама панель (с проверкой и копией «до восстановления»).
+cmd_restore() {
+    need_root; need_installed; need_running
+    local file="${1:-}" clean dest
+    if [[ -z "$file" ]]; then
+        echo -e "Файл копии на этом сервере: копия Wave или скрипта remnawave.sh (DigneZzZ), .tar.gz"
+        hint "Перенести файл с компьютера: scp ./копия.tar.gz root@$(server_ip):/root/"
+        file=$(ask "Путь к файлу (например /root/backup.tar.gz)") || exit 1
+    fi
+    [[ -f "$file" ]] || die "Нет такого файла: ${file}"
+    [[ "$file" =~ \.(tar\.gz|tgz|tar\.gz\.enc)$ ]] || die "Нужен архив .tar.gz (или .tar.gz.enc — зашифрованная копия Wave)."
+    clean=$(basename "$file" | sed 's/[^A-Za-z0-9._-]/_/g')
+    dest="upload-$(date -u +%Y%m%d%H%M%S)-${clean}"
+    docker cp "$file" "remnawave:/var/lib/wave/backups/${dest}" >/dev/null 2>&1 || die "Не удалось передать файл в панель."
+    docker exec remnawave chmod 600 "/var/lib/wave/backups/${dest}" >/dev/null 2>&1 || true
+    ok "Копия передана в панель: ${dest}"
+    echo -e "  Откройте ${B}Настройки → Резервные копии${N}, у этой копии нажмите ${B}«Восстановить»${N}."
+    hint "Панель проверит копию и перед восстановлением сама сохранит текущее состояние."
+}
+
 cmd_tunnel() {
     need_installed
     echo -e "\n${B}Вход в панель через туннель SSH${N} ${GR}(работает и без домена)${N}\n"
     tunnel_text
     echo ""
+    hint "В Termius: Port Forwarding → Local: Local port ${TUNNEL_PORT}, Bind 127.0.0.1, Destination 127.0.0.1:${TUNNEL_PORT}."
 }
 
 cmd_uninstall() {
@@ -436,55 +615,92 @@ cmd_help() {
 
 Wave — управление панелью
 
-  wave              меню
-  wave install      установить (в ${DIR})
-  wave domain       подключить или сменить домен панели (и адрес подписок)
-  wave update       обновить панель до последней версии
-  wave logs         журнал панели в реальном времени
-  wave restart      перезапустить панель и Caddy
-  wave status       версия, домен, состояние контейнеров
-  wave tunnel       как войти в панель через туннель SSH
-  wave uninstall    удалить
+  wave                  меню
+  wave install          установить (в ${DIR})
+  wave status           версия (и есть ли новая), домен, контейнеры
+  wave check            проверка: контейнеры, панель, домен, сертификат, диск, память
+  wave logs             журнал панели в реальном времени
+  wave update           обновить панель (и саму команду wave)
+  wave restart          перезапустить панель и Caddy
+  wave stop | start     остановить / запустить панель
+  wave cli              консоль Remnawave: сброс пароля администратора и прочее
+  wave backup           резервная копия сейчас (база + настройки) — в ${DIR}/backups и в панель
+  wave restore [файл]   передать копию (Wave или remnawave.sh) в панель для восстановления
+  wave domain [домен]   подключить или сменить домен панели и адрес подписок
+  wave tunnel           как войти в панель через туннель SSH (без домена)
+  wave edit             изменить настройки (.env) и перезапустить
+  wave edit-compose     изменить docker-compose.yml (с проверкой) и применить
+  wave uninstall        удалить
 
 EOF
 }
 
 cmd_menu() {
-    local a
+    local a st
     while true; do
         clear 2>/dev/null || true
         cmd_status
-        echo "  1) Обновить              4) Подключить или сменить домен"
-        echo "  2) Журнал                5) Вход через туннель"
-        echo "  3) Перезапустить         6) Удалить"
+        if running remnawave; then st="Остановить панель"; else st="Запустить панель"; fi
+        echo -e "  ${GR}Состояние${N}"
+        echo "   1) Проверка сервера и панели"
+        echo "   2) Журнал панели"
+        echo -e "  ${GR}Управление${N}"
+        echo "   3) Обновить"
+        echo "   4) Перезапустить"
+        echo "   5) ${st}"
+        echo -e "  ${GR}Панель${N}"
+        echo "   6) Консоль Remnawave (сброс пароля администратора и др.)"
+        echo "   7) Резервная копия сейчас"
+        echo "   8) Восстановить из файла копии"
+        echo "   9) Домен и адрес подписок"
+        echo "  10) Вход через туннель"
+        echo -e "  ${GR}Настройки${N}"
+        echo "  11) Изменить настройки (.env)"
+        echo "  12) Изменить docker-compose.yml"
         echo ""
-        echo "  0) Выход"
+        echo "  99) Удалить Wave"
+        echo "   0) Выход"
         read -rp "$(echo -e "\n${C}Выберите пункт:${N} ")" a || exit 0
         echo ""
         case "${a:-}" in
-            1) cmd_update ;;
+            1) cmd_check ;;
             2) cmd_logs ;;
-            3) cmd_restart ;;
-            4) cmd_domain ;;
-            5) cmd_tunnel ;;
-            6) cmd_uninstall; exit 0 ;;
+            3) cmd_update ;;
+            4) cmd_restart ;;
+            5) if running remnawave; then cmd_stop; else cmd_start; fi ;;
+            6) cmd_cli ;;
+            7) cmd_backup ;;
+            8) cmd_restore ;;
+            9) cmd_domain ;;
+            10) cmd_tunnel ;;
+            11) cmd_edit ;;
+            12) cmd_edit_compose ;;
+            99) cmd_uninstall; exit 0 ;;
             0|q|"") exit 0 ;;
             *) continue ;;
         esac
-        read -rp "$(echo -e "${GR}Enter — в меню...${N}")" _ || exit 0
+        read -rp "$(echo -e "\n${GR}Enter — в меню...${N}")" _ || exit 0
     done
 }
 
 case "${1:-}" in
-    install)   cmd_install ;;
-    domain)    shift; cmd_domain "${1:-}" ;;
-    update)    cmd_update ;;
-    logs)      cmd_logs ;;
-    restart)   cmd_restart ;;
-    status)    cmd_status ;;
-    tunnel)    cmd_tunnel ;;
-    uninstall) cmd_uninstall ;;
+    install)      cmd_install ;;
+    status)       cmd_status ;;
+    check)        cmd_check ;;
+    logs)         cmd_logs ;;
+    update)       cmd_update ;;
+    restart)      cmd_restart ;;
+    start)        cmd_start ;;
+    stop)         cmd_stop ;;
+    cli|console)  cmd_cli ;;
+    backup)       cmd_backup ;;
+    restore)      shift; cmd_restore "${1:-}" ;;
+    domain)       shift; cmd_domain "${1:-}" ;;
+    tunnel)       cmd_tunnel ;;
+    edit)         cmd_edit ;;
+    edit-compose) cmd_edit_compose ;;
+    uninstall)    cmd_uninstall ;;
     help|-h|--help) cmd_help ;;
-    "")        if installed; then need_root; cmd_menu; else cmd_help; fi ;;
-    *)         cmd_help; exit 1 ;;
+    "")           if installed; then need_root; cmd_menu; else cmd_help; fi ;;
+    *)            cmd_help; exit 1 ;;
 esac
