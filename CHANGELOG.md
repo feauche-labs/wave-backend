@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/feauche-labs/wave-backend/compare/v1.1.0...v1.1.1) (2026-12-03)
+
+
+### Исправлено
+
+* сборка и проверка обновлений Wave без ключа для открытых репозиториев; инструкция установки без ключей ([14e85fd](https://github.com/feauche-labs/wave-backend/commit/14e85fda7722704ca1e6301d41662164c308c7b6))
+
 ## [1.1.0](https://github.com/feauche-labs/wave-backend/compare/v1.0.0...v1.1.0) (2026-11-30)
 
 
