@@ -13,6 +13,7 @@ import {
     WaveLimiterSecretsService,
 } from './wave-limiter-control.service';
 import { WaveLimiterService } from './wave-limiter.service';
+import { LIMITER_ENGINE_VERSION } from './wave-limiter.settings';
 
 // Путь меняется только на стенде разработки (панель запущена с компьютера, не из образа).
 const BINARY = process.env.WAVE_LIMITER_BINARY || '/usr/local/bin/remnawave-limiter';
@@ -41,7 +42,7 @@ function redisUrl(): string {
 }
 
 /**
- * Wave: запускает движок Limiter (Go, syvlech/remnawave-limiter 5.1.0 с переходником RemnaDrop) дочерним
+ * Wave: запускает движок Limiter (Go, syvlech/remnawave-limiter с переходником RemnaDrop) дочерним
  * процессом API — без отдельного контейнера. Раз в 30 секунд сверяет настройки: изменились доступы или
  * исключения — перезапускает движок, предварительно дождавшись окончания начатых действий.
  */
@@ -74,7 +75,7 @@ export class WaveLimiterRunnerService implements OnApplicationBootstrap, OnAppli
             ready: this.ready,
             restoring: this.restoring,
             lastCheck: this.lastCheck,
-            version: '5.1.0',
+            version: LIMITER_ENGINE_VERSION,
         };
     }
 
@@ -242,7 +243,7 @@ export class WaveLimiterRunnerService implements OnApplicationBootstrap, OnAppli
                     await this.stop();
                 }
                 if (this.closing) return false;
-                this.logger.log('Starting embedded Limiter 5.1.0');
+                this.logger.log(`Starting embedded Limiter ${LIMITER_ENGINE_VERSION}`);
                 this.control.setProcessExpected(true);
                 const asRoot = typeof process.getuid === 'function' && process.getuid() === 0;
                 const child = spawn(BINARY, [], {

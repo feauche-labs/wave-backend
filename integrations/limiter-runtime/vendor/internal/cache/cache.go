@@ -34,6 +34,7 @@ const (
 	keyTrafficFinalized      = "traffic:finalized"
 	prefixHWIDHistory        = "hwid:seen:"
 	prefixHWIDReported       = "hwid:reported:"
+	prefixHWIDTraffic        = "hwid:traffic:"
 	keyHWIDState             = "hwid:state"
 
 	trafficDayMarker = "_"
@@ -75,6 +76,10 @@ func (c *Cache) SetUser(ctx context.Context, userID int64, user *api.CachedUser,
 		return fmt.Errorf("marshal user: %w", err)
 	}
 	return c.client.Set(ctx, prefixUser+formatUserID(userID), data, ttl).Err()
+}
+
+func (c *Cache) ForgetUser(ctx context.Context, userID int64) error {
+	return c.client.Del(ctx, prefixUser+formatUserID(userID)).Err()
 }
 
 func (c *Cache) GetUser(ctx context.Context, userID int64) (*api.CachedUser, error) {
@@ -188,22 +193,11 @@ func (c *Cache) SetNotifiedVersion(ctx context.Context, version string) error {
 }
 
 func (c *Cache) SetRestoreTimer(ctx context.Context, userID int64, duration time.Duration) error {
-	expiry := float64(time.Now().Add(duration).Unix())
-	return c.client.ZAdd(ctx, keyRestoreQ, redis.Z{
-		Score:  expiry,
-		Member: formatUserID(userID),
-	}).Err()
+	return c.updateIndividualRestoreTimer(ctx, userID, strconv.FormatInt(time.Now().Add(duration).Unix(), 10))
 }
 
 func (c *Cache) RemoveRestoreTimer(ctx context.Context, userID int64) error {
-	id := formatUserID(userID)
-	pipe := c.client.TxPipeline()
-	pipe.ZRem(ctx, keyRestoreQ, id)
-	pipe.Del(ctx, prefixRestoreAttempts+id)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return fmt.Errorf("remove restore timer: %w", err)
-	}
-	return nil
+	return c.updateIndividualRestoreTimer(ctx, userID, "")
 }
 
 const restoreLeaseDuration = 5 * time.Minute
@@ -211,11 +205,18 @@ const restoreLeaseDuration = 5 * time.Minute
 type RestoreLease string
 
 var claimExpiredRestore = redis.NewScript(`
-	local expired = redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
-	for _, member in ipairs(expired) do
-		redis.call('ZADD', KEYS[1], ARGV[2], member)
+	local claimed = {}
+	for i, queue in ipairs(KEYS) do
+		local expired = redis.call('ZRANGEBYSCORE', queue, '-inf', ARGV[1])
+		for _, member in ipairs(expired) do
+			redis.call('ZADD', queue, ARGV[2], member)
+			if i == 2 then
+				member = ARGV[3] .. member
+			end
+			table.insert(claimed, member)
+		end
 	end
-	return expired
+	return claimed
 `)
 
 var completeRestore = redis.NewScript(`
@@ -239,8 +240,8 @@ func (c *Cache) ClaimExpiredRestoreTimers(ctx context.Context) ([]string, Restor
 	now := time.Now()
 	lease := RestoreLease(strconv.FormatInt(now.Add(restoreLeaseDuration).Unix(), 10) + ".5")
 
-	result, err := claimExpiredRestore.Run(ctx, c.client, []string{keyRestoreQ},
-		strconv.FormatInt(now.Unix(), 10), string(lease)).StringSlice()
+	result, err := claimExpiredRestore.Run(ctx, c.client, []string{keyRestoreQ, keyLinkedRestoreQ},
+		strconv.FormatInt(now.Unix(), 10), string(lease), linkedRestoreMemberPrefix).StringSlice()
 	if err == redis.Nil {
 		return nil, lease, nil
 	}
@@ -251,7 +252,8 @@ func (c *Cache) ClaimExpiredRestoreTimers(ctx context.Context) ([]string, Restor
 }
 
 func (c *Cache) RestoreLeaseHeld(ctx context.Context, member string, lease RestoreLease) (bool, error) {
-	score, err := c.client.ZScore(ctx, keyRestoreQ, member).Result()
+	queue, id := restoreQueueMember(member)
+	score, err := c.client.ZScore(ctx, queue, id).Result()
 	if err == redis.Nil {
 		return false, nil
 	}
@@ -266,15 +268,17 @@ func (c *Cache) RestoreLeaseHeld(ctx context.Context, member string, lease Resto
 }
 
 func (c *Cache) CompleteRestore(ctx context.Context, member string, lease RestoreLease) error {
-	if err := completeRestore.Run(ctx, c.client, []string{keyRestoreQ}, member, string(lease)).Err(); err != nil && err != redis.Nil {
+	queue, id := restoreQueueMember(member)
+	if err := completeRestore.Run(ctx, c.client, []string{queue}, id, string(lease)).Err(); err != nil && err != redis.Nil {
 		return fmt.Errorf("complete restore: %w", err)
 	}
 	return nil
 }
 
 func (c *Cache) RescheduleRestore(ctx context.Context, member string, lease RestoreLease, delay time.Duration) error {
+	queue, id := restoreQueueMember(member)
 	due := strconv.FormatInt(time.Now().Add(delay).Unix(), 10)
-	if err := rescheduleRestore.Run(ctx, c.client, []string{keyRestoreQ}, member, string(lease), due).Err(); err != nil && err != redis.Nil {
+	if err := rescheduleRestore.Run(ctx, c.client, []string{queue}, id, string(lease), due).Err(); err != nil && err != redis.Nil {
 		return fmt.Errorf("reschedule restore: %w", err)
 	}
 	return nil
@@ -316,16 +320,16 @@ func (c *Cache) ResetThresholdCount(ctx context.Context, userID int64) error {
 	return c.client.Del(ctx, prefixViolationThreshold+formatUserID(userID)).Err()
 }
 
-func (c *Cache) IncrRestoreAttempts(ctx context.Context, userID int64) (int64, error) {
-	count, err := c.incr(ctx, prefixRestoreAttempts+formatUserID(userID), time.Hour)
+func (c *Cache) IncrRestoreAttempts(ctx context.Context, member string) (int64, error) {
+	count, err := c.incr(ctx, prefixRestoreAttempts+member, time.Hour)
 	if err != nil {
 		return 0, fmt.Errorf("incr restore attempts: %w", err)
 	}
 	return count, nil
 }
 
-func (c *Cache) ResetRestoreAttempts(ctx context.Context, userID int64) error {
-	return c.client.Del(ctx, prefixRestoreAttempts+formatUserID(userID)).Err()
+func (c *Cache) ResetRestoreAttempts(ctx context.Context, member string) error {
+	return c.client.Del(ctx, prefixRestoreAttempts+member).Err()
 }
 
 type ViolatorStat struct {
@@ -782,6 +786,44 @@ func (c *Cache) UnmarkHWIDReported(ctx context.Context, userID int64, others []i
 	}
 	if err := c.client.SRem(ctx, prefixHWIDReported+formatUserID(userID), members...).Err(); err != nil {
 		return fmt.Errorf("unmark hwid reported: %w", err)
+	}
+	return nil
+}
+
+type TrafficCut struct {
+	Previous int64 `json:"p"`
+	Limit    int64 `json:"l"`
+}
+
+func (c *Cache) GetTrafficCut(ctx context.Context, userID int64) (*TrafficCut, error) {
+	raw, err := c.client.Get(ctx, prefixHWIDTraffic+formatUserID(userID)).Result()
+	if err == redis.Nil {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get traffic cut: %w", err)
+	}
+	var cut TrafficCut
+	if err := json.Unmarshal([]byte(raw), &cut); err != nil {
+		return nil, fmt.Errorf("decode traffic cut: %w", err)
+	}
+	return &cut, nil
+}
+
+func (c *Cache) SaveTrafficCut(ctx context.Context, userID int64, cut TrafficCut, ttl time.Duration) error {
+	raw, err := json.Marshal(cut)
+	if err != nil {
+		return fmt.Errorf("encode traffic cut: %w", err)
+	}
+	if err := c.client.Set(ctx, prefixHWIDTraffic+formatUserID(userID), raw, ttl).Err(); err != nil {
+		return fmt.Errorf("save traffic cut: %w", err)
+	}
+	return nil
+}
+
+func (c *Cache) DeleteTrafficCut(ctx context.Context, userID int64) error {
+	if err := c.client.Del(ctx, prefixHWIDTraffic+formatUserID(userID)).Err(); err != nil {
+		return fmt.Errorf("delete traffic cut: %w", err)
 	}
 	return nil
 }

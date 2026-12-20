@@ -1,7 +1,9 @@
 package config
 
 import (
+	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,6 +17,7 @@ const (
 	KindFloat
 	KindBool
 	KindEnum
+	KindSuffixList
 )
 
 type Field struct {
@@ -36,6 +39,9 @@ var registry = []Field{
 	{Key: "VIOLATION_THRESHOLD", TitleKey: "setting.VIOLATION_THRESHOLD", Kind: KindInt},
 	{Key: "VIOLATION_THRESHOLD_WINDOW", TitleKey: "setting.VIOLATION_THRESHOLD_WINDOW", Kind: KindInt},
 	{Key: "AUTO_DISABLE_DURATION", TitleKey: "setting.AUTO_DISABLE_DURATION", Kind: KindInt},
+	{Key: "LINKED_SUBSCRIPTIONS", TitleKey: "setting.LINKED_SUBSCRIPTIONS", Kind: KindBool, Allowed: []string{"true", "false"}},
+	{Key: "LINKED_SUBSCRIPTION_SUFFIXES", TitleKey: "setting.LINKED_SUBSCRIPTION_SUFFIXES", Kind: KindSuffixList},
+	{Key: "LINKED_SUBSCRIPTIONS_MATCH_TELEGRAM_ID", TitleKey: "setting.LINKED_SUBSCRIPTIONS_MATCH_TELEGRAM_ID", Kind: KindBool, Allowed: []string{"true", "false"}},
 	{Key: "IGNORE_DURATION", TitleKey: "setting.IGNORE_DURATION", Kind: KindInt},
 	{Key: "AUTO_NOTIFY_SOFT", TitleKey: "setting.AUTO_NOTIFY_SOFT", Kind: KindBool, Allowed: []string{"true", "false"}},
 	{Key: "SUBNET_GROUPING", TitleKey: "setting.SUBNET_GROUPING", Kind: KindBool, Allowed: []string{"true", "false"}},
@@ -50,6 +56,8 @@ var registry = []Field{
 	{Key: "TRAFFIC_HEAVY_DAYS", TitleKey: "setting.TRAFFIC_HEAVY_DAYS", Kind: KindInt},
 	{Key: "SHARED_HWID_MONITOR", TitleKey: "setting.SHARED_HWID_MONITOR", Kind: KindBool, Allowed: []string{"true", "false"}},
 	{Key: "SHARED_HWID_HISTORY_DAYS", TitleKey: "setting.SHARED_HWID_HISTORY_DAYS", Kind: KindInt},
+	{Key: "SHARED_HWID_ACTION", TitleKey: "setting.SHARED_HWID_ACTION", Kind: KindEnum, Allowed: SharedHWIDActions},
+	{Key: "SHARED_HWID_TRAFFIC_LIMIT_MB", TitleKey: "setting.SHARED_HWID_TRAFFIC_LIMIT_MB", Kind: KindInt},
 	{Key: "LOG_LEVEL", TitleKey: "setting.LOG_LEVEL", Kind: KindEnum, Allowed: LogLevels},
 }
 
@@ -73,6 +81,8 @@ func IsEditable(key string) bool {
 	return ok
 }
 
+var usernameSuffix = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+
 func ValidateRaw(key, raw string) error {
 	f, ok := FieldByKey(key)
 	if !ok {
@@ -95,6 +105,16 @@ func ValidateRaw(key, raw string) error {
 			}
 		}
 		return fmt.Errorf(i18n.T("error.config.expect_one_of"), f.Allowed, raw)
+	case KindSuffixList:
+		suffixes := parseList(raw)
+		if raw != "" && len(suffixes) == 0 {
+			return errors.New(i18n.T("error.config.expect_suffixes"))
+		}
+		for _, suffix := range suffixes {
+			if !usernameSuffix.MatchString(suffix) {
+				return errors.New(i18n.T("error.config.expect_suffixes"))
+			}
+		}
 	}
 	return nil
 }
@@ -123,6 +143,12 @@ func Display(cfg *Config, key string) string {
 		return strconv.Itoa(cfg.ViolationThresholdWindow)
 	case "AUTO_DISABLE_DURATION":
 		return strconv.Itoa(cfg.AutoDisableDuration)
+	case "LINKED_SUBSCRIPTIONS":
+		return strconv.FormatBool(cfg.LinkedSubscriptions)
+	case "LINKED_SUBSCRIPTION_SUFFIXES":
+		return strings.Join(cfg.LinkedSubscriptionSuffixes, ",")
+	case "LINKED_SUBSCRIPTIONS_MATCH_TELEGRAM_ID":
+		return strconv.FormatBool(cfg.LinkedSubscriptionsMatchTelegramID)
 	case "IGNORE_DURATION":
 		return strconv.Itoa(cfg.IgnoreDuration)
 	case "AUTO_NOTIFY_SOFT":
@@ -151,6 +177,10 @@ func Display(cfg *Config, key string) string {
 		return strconv.FormatBool(cfg.SharedHWIDMonitor)
 	case "SHARED_HWID_HISTORY_DAYS":
 		return strconv.Itoa(cfg.SharedHWIDHistoryDays)
+	case "SHARED_HWID_ACTION":
+		return cfg.SharedHWIDAction
+	case "SHARED_HWID_TRAFFIC_LIMIT_MB":
+		return strconv.Itoa(cfg.SharedHWIDTrafficMB)
 	case "LOG_LEVEL":
 		return cfg.LogLevel
 	}

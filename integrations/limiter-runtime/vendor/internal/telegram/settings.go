@@ -21,6 +21,7 @@ const (
 	SettingFloat
 	SettingBool
 	SettingEnum
+	SettingList
 )
 
 type SettingItem struct {
@@ -110,32 +111,33 @@ const groupOther = "other"
 
 var settingsGroups = []settingsGroup{
 	{id: "detect", keys: []string{"CHECK_INTERVAL", "ACTIVE_IP_WINDOW", "DEFAULT_DEVICE_LIMIT", "TOLERANCE", "TOLERANCE_MULTIPLIER"}},
-	{id: "actions", keys: []string{"ACTION_MODE", "AUTO_DISABLE_DURATION", "IGNORE_DURATION", "AUTO_NOTIFY_SOFT"}},
+	{id: "actions", keys: []string{"ACTION_MODE", "AUTO_DISABLE_DURATION", "LINKED_SUBSCRIPTIONS", "LINKED_SUBSCRIPTION_SUFFIXES", "LINKED_SUBSCRIPTIONS_MATCH_TELEGRAM_ID", "IGNORE_DURATION", "AUTO_NOTIFY_SOFT"}},
 	{id: "thresholds", keys: []string{"COOLDOWN", "VIOLATION_THRESHOLD", "VIOLATION_THRESHOLD_WINDOW"}},
 	{id: "grouping", keys: []string{"ASN_GROUPING", "SUBNET_GROUPING", "SUBNET_PREFIX_V4"}},
 	{id: "traffic", keys: []string{"TRAFFIC_MONITOR", "TRAFFIC_SPIKE_FACTOR", "TRAFFIC_SPIKE_MIN_GB", "TRAFFIC_HEAVY_GB", "TRAFFIC_HEAVY_DAYS"}},
-	{id: "hwid", keys: []string{"SHARED_HWID_MONITOR", "SHARED_HWID_HISTORY_DAYS"}},
+	{id: "hwid", keys: []string{"SHARED_HWID_MONITOR", "SHARED_HWID_HISTORY_DAYS", "SHARED_HWID_ACTION", "SHARED_HWID_TRAFFIC_LIMIT_MB"}},
 	{id: "service", keys: []string{"USER_CACHE_TTL", "DAILY_REPORT", "UPDATE_CHECK", "LOG_LEVEL"}},
 }
 
 var settingPresets = map[string][]string{
-	"CHECK_INTERVAL":             {"30", "60", "120", "300"},
-	"ACTIVE_IP_WINDOW":           {"120", "300", "600", "900"},
-	"DEFAULT_DEVICE_LIMIT":       {"0", "1", "2", "3", "5"},
-	"TOLERANCE":                  {"0", "1", "2", "3"},
-	"TOLERANCE_MULTIPLIER":       {"0", "0.25", "0.5", "1"},
-	"AUTO_DISABLE_DURATION":      {"0", "10", "30", "60", "1440"},
-	"IGNORE_DURATION":            {"0", "60", "360", "1440"},
-	"COOLDOWN":                   {"300", "900", "1800", "3600"},
-	"VIOLATION_THRESHOLD":        {"1", "2", "3", "5"},
-	"VIOLATION_THRESHOLD_WINDOW": {"600", "1800", "3600", "7200"},
-	"SUBNET_PREFIX_V4":           {"16", "20", "22", "24"},
-	"USER_CACHE_TTL":             {"60", "300", "600", "1800"},
-	"TRAFFIC_SPIKE_FACTOR":       {"5", "10", "20"},
-	"TRAFFIC_SPIKE_MIN_GB":       {"50", "100", "150", "200", "300"},
-	"TRAFFIC_HEAVY_GB":           {"0", "50", "100", "200"},
-	"TRAFFIC_HEAVY_DAYS":         {"3", "5", "7"},
-	"SHARED_HWID_HISTORY_DAYS":   {"0", "7", "30", "90"},
+	"CHECK_INTERVAL":               {"30", "60", "120", "300"},
+	"ACTIVE_IP_WINDOW":             {"120", "300", "600", "900"},
+	"DEFAULT_DEVICE_LIMIT":         {"0", "1", "2", "3", "5"},
+	"TOLERANCE":                    {"0", "1", "2", "3"},
+	"TOLERANCE_MULTIPLIER":         {"0", "0.25", "0.5", "1"},
+	"AUTO_DISABLE_DURATION":        {"0", "10", "30", "60", "1440"},
+	"IGNORE_DURATION":              {"0", "60", "360", "1440"},
+	"COOLDOWN":                     {"300", "900", "1800", "3600"},
+	"VIOLATION_THRESHOLD":          {"1", "2", "3", "5"},
+	"VIOLATION_THRESHOLD_WINDOW":   {"600", "1800", "3600", "7200"},
+	"SUBNET_PREFIX_V4":             {"16", "20", "22", "24"},
+	"USER_CACHE_TTL":               {"60", "300", "600", "1800"},
+	"TRAFFIC_SPIKE_FACTOR":         {"5", "10", "20"},
+	"TRAFFIC_SPIKE_MIN_GB":         {"50", "100", "150", "200", "300"},
+	"TRAFFIC_HEAVY_GB":             {"0", "50", "100", "200"},
+	"TRAFFIC_HEAVY_DAYS":           {"3", "5", "7"},
+	"SHARED_HWID_HISTORY_DAYS":     {"0", "7", "30", "90"},
+	"SHARED_HWID_TRAFFIC_LIMIT_MB": {"50", "100", "500", "1024"},
 }
 
 var minuteKeys = map[string]bool{
@@ -207,6 +209,9 @@ func displayValue(it SettingItem) string {
 			return "✅ " + escapeHTML(i18n.T("settings.on"))
 		}
 		return "⬜ " + escapeHTML(i18n.T("settings.off"))
+	}
+	if it.Kind == SettingList && it.Display == "" {
+		return "—"
 	}
 	v := "<code>" + escapeHTML(it.Display) + "</code>"
 	if minuteKeys[it.Key] {
@@ -371,6 +376,8 @@ func (b *Bot) editScreen(it SettingItem, n notice) richMsg {
 	case SettingInt, SettingFloat:
 		h.WriteString("<p>" + escapeHTML(i18n.T("settings.prompt_input")) + "</p>")
 		options = settingPresets[it.Key]
+	case SettingList:
+		h.WriteString("<p>" + escapeHTML(i18n.T("settings.prompt_list")) + "</p>")
 	default:
 		h.WriteString("<p>" + escapeHTML(i18n.T("settings.prompt_choose")) + "</p>")
 		options = it.Allowed
@@ -399,6 +406,9 @@ func (b *Bot) editScreen(it SettingItem, n notice) richMsg {
 		rows = append(rows, row)
 	}
 
+	if it.Kind == SettingList && it.Display != "" {
+		rows = append(rows, []richButton{cbButton(i18n.T("settings.clear_list"), "cfg:set:"+it.Key+":", styleDanger)})
+	}
 	if it.Overridden {
 		rows = append(rows, []richButton{cbButton(i18n.T("settings.reset_one"), "cfg:reset:"+it.Key, styleDanger)})
 	}
@@ -454,17 +464,23 @@ func (b *Bot) handlePendingInput(ctx context.Context, msg *models.Message) {
 	if raw == "" {
 		return
 	}
-	if msg.Chat.Type != models.ChatTypePrivate && !looksNumeric(raw) {
+	it, ok := b.settings.Item(pend.key)
+	if !ok {
+		b.clearPending(msg.From.ID)
 		return
+	}
+	if msg.Chat.Type != models.ChatTypePrivate {
+		if it.Kind == SettingList {
+			if msg.ReplyToMessage == nil || msg.ReplyToMessage.ID != pend.messageID {
+				return
+			}
+		} else if !looksNumeric(raw) {
+			return
+		}
 	}
 
 	b.clearPending(msg.From.ID)
 	b.deleteMessage(ctx, msg.Chat.ID, msg.ID)
-
-	it, ok := b.settings.Item(pend.key)
-	if !ok {
-		return
-	}
 
 	var screen richMsg
 	display, err := b.settings.Apply(ctx, pend.key, raw)
@@ -553,7 +569,7 @@ func (b *Bot) handleSettingsCallback(ctx context.Context, callback *models.Callb
 			return
 		}
 		id := show(b.editScreen(it, notice{}))
-		if it.Kind == SettingInt || it.Kind == SettingFloat {
+		if it.Kind == SettingInt || it.Kind == SettingFloat || it.Kind == SettingList {
 			if id != 0 {
 				b.setPending(callback.From.ID, arg, chatID, id)
 			}

@@ -1,7 +1,7 @@
-# Wave: движок Limiter (syvlech/remnawave-limiter 5.1.0, GPL-3.0) с переходником для панели (из RemnaDrop).
+# Wave: движок Limiter (syvlech/remnawave-limiter 5.3.1, GPL-3.0) с переходником для панели (из RemnaDrop).
 # Исходники лежат в integrations/limiter-runtime — из сети ничего не скачивается, кроме модулей Go.
 # timetzdata — часовые пояса внутри программы (в образе Node их нет).
-FROM golang:1.27.0-alpine AS limiter-build
+FROM golang:1.27.5-alpine AS limiter-build
 RUN apk add --no-cache python3
 WORKDIR /wave/integrations/limiter-runtime/build
 COPY integrations/limiter-runtime/vendor/ ./

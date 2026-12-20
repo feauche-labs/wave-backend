@@ -52,31 +52,36 @@ type panelControl struct {
 	action telegram.ActionHandler
 	summary func(context.Context)(any,error)
 	lastCheck func()time.Time
-	notify func(telegram.Action)
+	notify func(telegram.Action,int64)
 	mu sync.Mutex
 }
 
 // Both the Telegram buttons and panel pass through the same serialised handler.
-// The original upstream handler owns restore queues and temporary ignores.
+// The original upstream handler owns restore queues, temporary ignores, linked groups and traffic cuts.
+// Only per-user actions the panel knows are mirrored: "enable_linked" carries a group id, not a user id.
+var panelMirroredActions=map[string]string{"drop":"drop","disable":"disable","disable_temp":"disable_temp","enable":"enable","enable_single":"enable","ignore":"ignore","ignore_temp":"ignore_temp","unignore":"unignore"}
 func newPanelActionHandler(original telegram.ActionHandler,c *cache.Cache,cfg *config.Provider) telegram.ActionHandler {
 	var mu sync.Mutex
-	return func(ctx context.Context,a telegram.Action)error {
+	return func(ctx context.Context,a telegram.Action)(int64,error) {
 		mu.Lock();defer mu.Unlock()
 		if a.Name=="disable"||a.Name=="disable_temp" {
-			release,ok:=panelbridge.BeginDisable();if !ok{return errors.New(i18n.T("error.panel.paused"))}
+			release,ok:=panelbridge.BeginDisable();if !ok{return 0,errors.New(i18n.T("error.panel.paused"))}
 			defer release()
 		}
 		if a.Name=="disable_temp" {
 			persistent,err:=c.PanelPersistence(ctx)
-			if err!=nil{return err}
-			if !persistent{return errors.New(i18n.T("error.panel.temporary_block_persistence"))}
+			if err!=nil{return 0,err}
+			if !persistent{return 0,errors.New(i18n.T("error.panel.temporary_block_persistence"))}
 		}
 		if a.Name=="ignore_temp" {
-			states,err:=c.PanelStates(ctx,[]int64{a.UserID});if err!=nil{return err}
-			if states[strconv.FormatInt(a.UserID,10)].PermanentIgnore{return errors.New(i18n.T("error.panel.remove_permanent_ignore"))}
+			states,err:=c.PanelStates(ctx,[]int64{a.UserID});if err!=nil{return 0,err}
+			if states[strconv.FormatInt(a.UserID,10)].PermanentIgnore{return 0,errors.New(i18n.T("error.panel.remove_permanent_ignore"))}
 		}
 		var err error
-		if a.Name=="unignore" {err=c.RemoveFromWhitelist(ctx,a.UserID)} else {err=original(ctx,a)}
+		var group int64
+		if a.Name=="unignore" {err=c.RemoveFromWhitelist(ctx,a.UserID)} else {group,err=original(ctx,a)}
+		name,mirrored:=panelMirroredActions[a.Name]
+		if !mirrored {return group,err}
 		source,_:=ctx.Value(panelSourceKey{}).(string);if source=="" {source="telegram"}
 		requestID,_:=ctx.Value(panelRequestKey{}).(string)
 		minutes:=a.Minutes
@@ -84,9 +89,9 @@ func newPanelActionHandler(original telegram.ActionHandler,c *cache.Cache,cfg *c
 		if a.Name=="ignore_temp"&&minutes==0 {minutes=cfg.Load().IgnoreDuration}
 		message:="";if err!=nil {message=err.Error()}
 		panelbridge.Emit(ctx,"action",&api.CachedUser{UserID:a.UserID},map[string]any{
-			"action":a.Name,"minutes":minutes,"source":source,"requestId":requestID,"success":err==nil,"message":message,
+			"action":name,"minutes":minutes,"source":source,"requestId":requestID,"success":err==nil,"message":message,
 		})
-		return err
+		return group,err
 	}
 }
 
@@ -159,12 +164,13 @@ func (p *panelControl) perform(w http.ResponseWriter,r *http.Request) {
 	}
 	ctx:=context.WithValue(r.Context(),panelSourceKey{},"panel")
 	ctx=context.WithValue(ctx,panelRequestKey{},body.RequestID)
-	if err:=p.action(ctx,telegram.Action{Name:body.Action,UserID:body.UserID,Minutes:body.Minutes});err!=nil {p.fail(w,502,err.Error());return}
+	group,err:=p.action(ctx,telegram.Action{Name:body.Action,UserID:body.UserID,Minutes:body.Minutes})
+	if err!=nil {p.fail(w,502,err.Error());return}
 	state,err:=p.store.PanelStates(ctx,[]int64{body.UserID})
 	result:=map[string]any{"success":true,"action":body.Action,"userId":body.UserID,"state":state[strconv.FormatInt(body.UserID,10)]}
 	if err!=nil {result["warning"]=i18n.T("panel.warning.refresh_state")}
 	if err:=p.store.SavePanelActionResult(ctx,body.RequestID,fingerprint,result);err!=nil {result["warning"]=i18n.T("panel.warning.do_not_repeat")}
-	if p.notify!=nil {p.notify(telegram.Action{Name:body.Action,UserID:body.UserID,Minutes:body.Minutes})}
+	if p.notify!=nil {p.notify(telegram.Action{Name:body.Action,UserID:body.UserID,Minutes:body.Minutes},group)}
 	p.ok(w,result)
 }
 func panelIDs(raw string)([]int64,error) {
@@ -195,11 +201,11 @@ func startPanelControl(ctx context.Context,c *cache.Cache,cfg *config.Provider,m
 	listener,err:=net.Listen("unix",path);if err!=nil{return err}
 	if err:=os.Chmod(path,0600);err!=nil{listener.Close();return err}
 	handler:=&panelControl{token:token,settings:mgr,store:c,action:action,lastCheck:mon.LastSuccessfulCheck,
-		notify:func(a telegram.Action){
+		notify:func(a telegram.Action,group int64){
 			if !bot.NotificationsEnabled(){return}
 			go func(){
 				notifyCtx,cancel:=context.WithTimeout(context.Background(),8*time.Second);defer cancel()
-				if err:=bot.SendPanelActivity(notifyCtx,a);err!=nil {logger.Warn(i18n.T("log.panel_activity_notice_failed"))}
+				if err:=bot.SendPanelActivity(notifyCtx,a,group);err!=nil {logger.Warn(i18n.T("log.panel_activity_notice_failed"))}
 			}()
 		},
 		summary:func(ctx context.Context)(any,error){

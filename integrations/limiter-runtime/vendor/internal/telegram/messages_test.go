@@ -19,6 +19,34 @@ func row(header, value string) string {
 	return tableRow(header, value)
 }
 
+func TestWithLinkedBanResult(t *testing.T) {
+	const body = "<h3>Alert</h3><p>Details</p>"
+	if got := WithLinkedBanResult(body, nil, false); got != body {
+		t.Errorf("individual alert changed: %q", got)
+	}
+	for _, tc := range []struct {
+		name    string
+		partial bool
+		want    string
+	}{
+		{"complete", false, "Активные подписки группы отключены"},
+		{"partial", true, "Групповой бан применён частично"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := WithLinkedBanResult(body, []string{"test_123", "test<&"}, tc.partial)
+			for _, want := range []string{tc.want, "<code>test_123</code>", "<code>test&lt;&amp;</code>", "Кнопка восстановления"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("expected %q in %s", want, got)
+				}
+			}
+			if !strings.HasPrefix(got, "<h3>Alert</h3><p><b>") || !strings.HasSuffix(got, "<p>Details</p>") {
+				t.Errorf("expected the group notice before details: %s", got)
+			}
+			assertBalancedHTML(t, got)
+		})
+	}
+}
+
 func TestFormatManualAlert(t *testing.T) {
 	loc := time.UTC
 	user := &api.CachedUser{
@@ -520,6 +548,37 @@ func TestTruncateASNOrg_MultibyteSafe(t *testing.T) {
 		}
 		if !strings.HasSuffix(got, "…") {
 			t.Errorf("truncateASNOrg(%q) = %q, ожидалось многоточие", in, got)
+		}
+	}
+}
+
+func TestAlerts_TelegramIDRow(t *testing.T) {
+	want := row("✈️ Telegram ID", "<code>123456789</code>")
+	withID := &api.CachedUser{UserID: 1, Username: "u", TelegramID: 123456789}
+	withoutID := &api.CachedUser{UserID: 2, Username: "v"}
+	format := map[string]func(*api.CachedUser) string{
+		"manual": func(u *api.CachedUser) string {
+			return FormatManualAlert(u, nil, 1, 1, time.UTC, 0, false, 0, false, nil)
+		},
+		"auto": func(u *api.CachedUser) string {
+			return FormatAutoAlert(u, nil, 1, 10, 1, time.UTC, 0, false, 0, false, nil)
+		},
+		"soft": func(u *api.CachedUser) string {
+			return FormatSoftAlert(u, nil, 1, 3, time.UTC, 0, false, 0, false, nil)
+		},
+		"traffic": func(u *api.CachedUser) string {
+			return FormatTrafficAlert(TrafficAlert{User: u, At: time.Now(), Violations: -1}, time.UTC)
+		},
+		"shared_hwid": func(u *api.CachedUser) string {
+			return FormatSharedHWIDAlert(SharedHWIDAlert{User: u, HWID: "abc", At: time.Now()}, time.UTC)
+		},
+	}
+	for name, f := range format {
+		if out := f(withID); !strings.Contains(out, want) {
+			t.Errorf("%s: нет строки Telegram ID:\n%s", name, out)
+		}
+		if out := f(withoutID); strings.Contains(out, "Telegram ID") {
+			t.Errorf("%s: без Telegram ID строки быть не должно:\n%s", name, out)
 		}
 	}
 }

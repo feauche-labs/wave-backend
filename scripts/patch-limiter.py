@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply the small RemnaDrop adapter to pinned upstream Limiter 5.1.0.
+"""Apply the small RemnaDrop adapter to pinned upstream Limiter 5.3.1.
 
 Every replacement is exact and counted. A changed upstream source fails the
 build instead of silently disabling the panel/Telegram state integration.
@@ -50,8 +50,8 @@ replace('cmd/limiter/main.go',
     '\tbot, err := telegram.NewBot(cfg.TelegramBotToken, cfg.TelegramChatID, cfg.TelegramThreadID, cfg.TelegramAdminIDs, cfg.TelegramProxy, logger)',
     '\tvar bot *telegram.Bot\n\tif cfg.TelegramBotToken == "" && panelbridge.Enabled() {\n\t\tbot = telegram.NewSilentBot(logger)\n\t} else {\n\t\tbot, err = telegram.NewBot(cfg.TelegramBotToken, cfg.TelegramChatID, cfg.TelegramThreadID, cfg.TelegramAdminIDs, cfg.TelegramProxy, logger)\n\t}')
 replace('cmd/limiter/main.go',
-    '\tbot.SetActionHandler(newActionHandler(apiClient, redisCache, cfgProvider, logger))',
-    '\tactionHandler := newPanelActionHandler(newActionHandler(apiClient, redisCache, cfgProvider, logger), redisCache, cfgProvider)\n\tbot.SetActionHandler(actionHandler)')
+    '\tbot.SetActionHandler(newActionHandler(apiClient, redisCache, cfgProvider, logger, subscriptionBans))',
+    '\tactionHandler := newPanelActionHandler(newActionHandler(apiClient, redisCache, cfgProvider, logger, subscriptionBans), redisCache, cfgProvider)\n\tbot.SetActionHandler(actionHandler)')
 replace('cmd/limiter/main.go',
     '\tgo bot.StartPolling(sigCtx)',
     '\tif err := startPanelControl(sigCtx, redisCache, cfgProvider, settingsMgr, mon, trafficMon, actionHandler, bot, logger); err != nil {\n\t\tlogger.WithError(err).Error(i18n.T("log.panel_control_start_failed"))\n\t\treturn 1\n\t}\n\tgo bot.StartPolling(sigCtx)')
@@ -90,8 +90,11 @@ replace('internal/monitor/monitor.go',
     'func (m *Monitor) handleAutoAction(ctx context.Context, cfg *config.Config, user *api.CachedUser, ips []api.ActiveIP, limit int, violationCount int64, subnetGroups, asnGroups int) {\n\trelease, allowed := panelbridge.BeginDisable()\n\tif !allowed { return }\n\tdefer release()')
 # Release admission after the disable/timer mutation, before any Telegram network wait.
 replace('internal/monitor/monitor.go',
-    '\tev := m.collectEvidence(ctx, user.UserID, ips)\n\ttext := telegram.FormatAutoAlert',
-    '\trelease()\n\tev := m.collectEvidence(ctx, user.UserID, ips)\n\ttext := telegram.FormatAutoAlert')
+    '\t\tm.extendCooldown(ctx, cfg, user.UserID)\n\t\tm.sendAutoAlert(ctx, cfg, user, ips, limit, cfg.AutoDisableDuration,',
+    '\t\tm.extendCooldown(ctx, cfg, user.UserID)\n\t\trelease()\n\t\tm.sendAutoAlert(ctx, cfg, user, ips, limit, cfg.AutoDisableDuration,')
+replace('internal/monitor/monitor.go',
+    '\tm.extendCooldown(ctx, cfg, user.UserID)\n\n\tm.sendAutoAlert(ctx, cfg, user, ips, limit, disabledFor,',
+    '\tm.extendCooldown(ctx, cfg, user.UserID)\n\trelease()\n\n\tm.sendAutoAlert(ctx, cfg, user, ips, limit, disabledFor,')
 replace('internal/traffic/traffic.go',
     '\t\ttext := telegram.FormatTrafficAlert(alert, m.location)',
     '\t\teventType := "traffic_spike"\n\t\tif alert.Heavy { eventType = "traffic_heavy" }\n\t\tpanelbridge.Emit(ctx, eventType, alert.User, alert)\n\t\ttext := telegram.FormatTrafficAlert(alert, m.location)')
@@ -105,8 +108,8 @@ replace('internal/monitor/monitor.go',
     '\ttext := telegram.FormatAutoAlert(user, ips, limit, disabledFor, violationCount, m.location, subnetGroups, cfg.SubnetGrouping, asnGroups, cfg.ASNGrouping, ev)',
     '\tname := "disable"\n\tif disabledFor > 0 { name = "disable_temp" }\n\tpanelbridge.Emit(ctx, "action", user, map[string]any{"action":name,"minutes":disabledFor,"source":"auto","success":true})\n\ttext := telegram.FormatAutoAlert(user, ips, limit, disabledFor, violationCount, m.location, subnetGroups, cfg.SubnetGrouping, asnGroups, cfg.ASNGrouping, ev)')
 replace('internal/monitor/monitor.go',
-    '\tm.logger.WithField("userID", userID).Info(i18n.T("log.user_restored"))',
-    '\tm.logger.WithField("userID", userID).Info(i18n.T("log.user_restored"))\n\tpanelbridge.Emit(ctx, "action", &api.CachedUser{UserID:userID}, map[string]any{"action":"enable","source":"restore","success":true})')
+    '\tlogger.Info(i18n.T(logKey))\n',
+    '\tlogger.Info(i18n.T(logKey))\n\tif !linked { panelbridge.Emit(ctx, "action", &api.CachedUser{UserID:targetID}, map[string]any{"action":"enable","source":"restore","success":true}) }\n')
 
 # Telegram settings and resets share the same durability requirement as panel edits.
 replace('internal/settings/manager.go',
@@ -117,14 +120,15 @@ replace('internal/settings/manager.go',
     '\tnewCfg, err := config.LoadConfigWithOverrides(m.envPath, nil)\n\tif err != nil {\n\t\treturn err\n\t}\n\tif err := m.ensurePanelPersistence(ctx, newCfg); err != nil { return err }')
 replace('internal/monitor/monitor.go',
     '\t\tif attempts < maxRestoreAttempts {',
-    '\t\tpanelbridge.Emit(ctx, "action", &api.CachedUser{UserID:userID}, map[string]any{"action":"enable","source":"restore","success":false,"message":fmt.Sprintf(i18n.T("panel.action.restore_failed"), attempts, maxRestoreAttempts)})\n\t\tif attempts < maxRestoreAttempts {')
+    '\t\tif !linked { panelbridge.Emit(ctx, "action", &api.CachedUser{UserID:targetID}, map[string]any{"action":"enable","source":"restore","success":false,"message":fmt.Sprintf(i18n.T("panel.action.restore_failed"), attempts, maxRestoreAttempts)}) }\n\t\tif attempts < maxRestoreAttempts {')
 replace('internal/monitor/monitor.go',
-    '\t\tm.logger.WithError(err).WithField("userID", user.UserID).Error(i18n.T("log.user_disable_failed"))',
-    '\t\tm.logger.WithError(err).WithField("userID", user.UserID).Error(i18n.T("log.user_disable_failed"))\n\t\tpanelbridge.Emit(ctx, "action", user, map[string]any{"action":"disable","source":"auto","success":false,"message":i18n.T("panel.action.disable_failed")})')
+    '\tm.logger.WithError(err).WithField("userID", userID).Error(i18n.T("log.user_disable_failed"))',
+    '\tm.logger.WithError(err).WithField("userID", userID).Error(i18n.T("log.user_disable_failed"))\n\tpanelbridge.Emit(ctx, "action", &api.CachedUser{UserID:userID}, map[string]any{"action":"disable","source":"auto","success":false,"message":i18n.T("panel.action.disable_failed")})')
 # Gate automatic notifications, not /settings, /stats or existing callback replies.
 for signature in [
     'SendManualAlert(ctx context.Context, text string, userID int64, disableDuration int, ignoreDuration int)',
-    'SendAutoAlert(ctx context.Context, text string, userID int64)',
+    'SendSharedHWIDAlert(ctx context.Context, text string, userID int64, disableDuration, ignoreDuration int, buttons SharedHWIDButtons)',
+    'SendAutoAlert(ctx context.Context, text string, userID, restoreGroupID int64)',
     'SendSoftAlert(ctx context.Context, text string, userID int64, ignoreDuration int)',
     'SendMessage(ctx context.Context, text string)',
     'SendDailyReport(ctx context.Context, text string)',
@@ -141,4 +145,4 @@ for source in overlay.rglob('*.go'):
     destination.parent.mkdir(parents=True,exist_ok=True)
     shutil.copyfile(source,destination)
 
-print('RemnaDrop panel adapter applied to Limiter 5.1.0')
+print('RemnaDrop panel adapter applied to Limiter 5.3.1')

@@ -5,12 +5,15 @@ import { BadRequestException } from '@nestjs/common';
 import { tl } from '../wave-language';
 
 /**
- * Wave: настройки Limiter — встроенного ограничителя устройств (syvlech/remnawave-limiter 5.1.0, перенесён из
+ * Wave: настройки Limiter — встроенного ограничителя устройств (syvlech/remnawave-limiter, перенесён из
  * RemnaDrop). Те же правила, что у движка: сколько адресов считать одним устройством, сколько раз превышение
  * должно повториться, что делать дальше. Изменяемые на ходу значения движок держит в своём хранилище
  * (config:overrides) — их меняют и панель, и кнопки в Telegram; здесь — копия для панели и проверка значений.
  */
 export type TWaveLimiterMode = 'auto' | 'manual';
+
+/** Версия движка в образе (integrations/limiter-runtime/UPSTREAM) — менять вместе с ним. */
+export const LIMITER_ENGINE_VERSION = '5.3.1';
 
 export interface IWaveLimiterSettings {
     /** Ручной режим — только сообщить; автоматический — отключать подписку по правилам. */

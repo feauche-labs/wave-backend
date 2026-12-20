@@ -31,7 +31,7 @@ func(s *memoryPanelSettings)ResetAll(context.Context)error{return nil}
 func panelTestHandler()(*panelControl,*int){
  calls:=new(int)
  p:=&panelControl{token:strings.Repeat("a",64),store:&memoryPanelStore{results:map[string]string{}},settings:&memoryPanelSettings{},lastCheck:func()time.Time{return time.Time{}},
- action:func(_ context.Context,_ telegram.Action)error{*calls++;return nil}}
+ action:func(_ context.Context,_ telegram.Action)(int64,error){*calls++;return 0,nil}}
  return p,calls
 }
 func panelTestRequest(p *panelControl,method,path,body,token string)*httptest.ResponseRecorder{
@@ -50,7 +50,7 @@ func TestPanelControlRequiresAuthentication(t *testing.T){
 }
 func TestPanelActionsDeduplicateAndRejectReusedID(t *testing.T){
  p,calls:=panelTestHandler()
- notifications:=0;p.notify=func(telegram.Action){notifications++}
+ notifications:=0;p.notify=func(telegram.Action,int64){notifications++}
  body:=`{"userId":123,"action":"disable_temp","minutes":1440,"requestId":"c57b867e-12a8-44e8-a1c6-4038755c5e52"}`
  for i:=0;i<2;i++{if r:=panelTestRequest(p,http.MethodPost,"/actions",body,p.token);r.Code!=200{t.Fatalf("action failed: %s",r.Body.String())}}
  if *calls!=1{t.Fatalf("duplicate changed the restore timer: %d actions",*calls)}

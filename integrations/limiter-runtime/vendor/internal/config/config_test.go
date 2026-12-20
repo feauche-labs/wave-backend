@@ -14,6 +14,8 @@ func clearEnv() {
 		"CHECK_INTERVAL", "ACTIVE_IP_WINDOW", "TOLERANCE", "TOLERANCE_MULTIPLIER", "COOLDOWN",
 		"USER_CACHE_TTL", "DEFAULT_DEVICE_LIMIT",
 		"ACTION_MODE", "AUTO_DISABLE_DURATION", "IGNORE_DURATION",
+		"LINKED_SUBSCRIPTIONS", "LINKED_SUBSCRIPTION_SUFFIXES",
+		"LINKED_SUBSCRIPTIONS_MATCH_TELEGRAM_ID",
 		"TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "TELEGRAM_THREAD_ID", "TELEGRAM_ADMIN_IDS",
 		"TELEGRAM_PROXY",
 		"WHITELIST_USER_IDS",
@@ -38,6 +40,7 @@ func clearEnv() {
 		"TRAFFIC_MONITOR", "TRAFFIC_SPIKE_FACTOR", "TRAFFIC_SPIKE_MIN_GB",
 		"TRAFFIC_HEAVY_GB", "TRAFFIC_HEAVY_DAYS", "TRAFFIC_IGNORED_NODE_UUIDS",
 		"SHARED_HWID_MONITOR", "SHARED_HWID_SQUAD_UUIDS", "SHARED_HWID_HISTORY_DAYS",
+		"SHARED_HWID_ACTION", "SHARED_HWID_TRAFFIC_LIMIT_MB",
 	}
 	for _, v := range vars {
 		os.Unsetenv(v)
@@ -50,6 +53,28 @@ func setRequiredEnv() {
 	os.Setenv("TELEGRAM_BOT_TOKEN", "123456:ABC-DEF")
 	os.Setenv("TELEGRAM_CHAT_ID", "-1001234567890")
 	os.Setenv("TELEGRAM_ADMIN_IDS", "111,222")
+}
+
+func TestLoadConfig_LinkedSubscriptions(t *testing.T) {
+	clearEnv()
+	setRequiredEnv()
+	cfg, err := LoadConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LinkedSubscriptions || len(cfg.LinkedSubscriptionSuffixes) != 0 {
+		t.Fatal("linked subscriptions should be disabled by default")
+	}
+	t.Setenv("LINKED_SUBSCRIPTIONS", "true")
+	t.Setenv("LINKED_SUBSCRIPTION_SUFFIXES", "_addsub, _pro, ,")
+	t.Setenv("LINKED_SUBSCRIPTIONS_MATCH_TELEGRAM_ID", "true")
+	cfg, err = LoadConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.LinkedSubscriptions || !cfg.LinkedSubscriptionsMatchTelegramID || !reflect.DeepEqual(cfg.LinkedSubscriptionSuffixes, []string{"_addsub", "_pro"}) {
+		t.Fatalf("unexpected linked subscription settings: %t %v", cfg.LinkedSubscriptions, cfg.LinkedSubscriptionSuffixes)
+	}
 }
 
 func TestLoadConfig_Defaults(t *testing.T) {
@@ -1083,5 +1108,96 @@ func TestLoadConfig_SharedHWID(t *testing.T) {
 		if _, err := LoadConfig(""); err == nil || !strings.Contains(err.Error(), "SHARED_HWID_SQUAD_UUIDS") {
 			t.Errorf("%q не UUID и должен отклоняться с именем параметра, получено %v", bad, err)
 		}
+	}
+}
+
+func TestLoadConfig_SharedHWIDAction(t *testing.T) {
+	clearEnv()
+	setRequiredEnv()
+	defer clearEnv()
+
+	cfg, err := LoadConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SharedHWIDAction != SharedHWIDActionNone || cfg.SharedHWIDTrafficMB != 100 {
+		t.Fatalf("по умолчанию действия нет, лимит 100 МБ: %q %d", cfg.SharedHWIDAction, cfg.SharedHWIDTrafficMB)
+	}
+	os.Setenv("SHARED_HWID_ACTION", "  ")
+	if cfg, err := LoadConfig(""); err != nil || cfg.SharedHWIDAction != SharedHWIDActionNone {
+		t.Errorf("пустое значение — none: %v %v", cfg, err)
+	}
+
+	for _, action := range []string{SharedHWIDActionTrafficLimit, SharedHWIDActionRemove} {
+		os.Setenv("SHARED_HWID_ACTION", action)
+		os.Unsetenv("SHARED_HWID_SQUAD_UUIDS")
+		if _, err := LoadConfig(""); err == nil || !strings.Contains(err.Error(), "SHARED_HWID_SQUAD_UUIDS") {
+			t.Errorf("%s без фильтра сквадов отклоняется: %v", action, err)
+		}
+		os.Setenv("SHARED_HWID_SQUAD_UUIDS", "47efc25d-9988-47c5-9a79-2c6a5b4add22")
+		if cfg, err := LoadConfig(""); err != nil || cfg.SharedHWIDAction != action {
+			t.Errorf("%s со сквадом допустим: %v", action, err)
+		}
+	}
+
+	os.Setenv("SHARED_HWID_ACTION", "Traffic_Limit")
+	os.Setenv("SHARED_HWID_TRAFFIC_LIMIT_MB", "0")
+	if _, err := LoadConfig(""); err == nil || !strings.Contains(err.Error(), "SHARED_HWID_TRAFFIC_LIMIT_MB") {
+		t.Errorf("traffic_limit с нулевым лимитом отклоняется: %v", err)
+	}
+	os.Setenv("SHARED_HWID_ACTION", SharedHWIDActionRemove)
+	if _, err := LoadConfig(""); err != nil {
+		t.Errorf("при удалении лимит трафика не важен: %v", err)
+	}
+
+	os.Setenv("SHARED_HWID_ACTION", "ban")
+	if _, err := LoadConfig(""); err == nil || !strings.Contains(err.Error(), "SHARED_HWID_ACTION") {
+		t.Errorf("неизвестное действие отклоняется: %v", err)
+	}
+}
+
+func TestLegacySharedHWIDTrafficCut(t *testing.T) {
+	clearEnv()
+	setRequiredEnv()
+	defer clearEnv()
+	os.Setenv("SHARED_HWID_SQUAD_UUIDS", "47efc25d-9988-47c5-9a79-2c6a5b4add22")
+
+	cfg, err := LoadConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if LegacySharedHWIDTrafficCut(cfg, nil) {
+		t.Error("лимит по умолчанию без явной настройки — не старая схема")
+	}
+	if !LegacySharedHWIDTrafficCut(cfg, map[string]string{"SHARED_HWID_TRAFFIC_LIMIT_MB": "100"}) {
+		t.Error("лимит из сохранённой настройки бота без действия — старая схема")
+	}
+
+	os.Setenv("SHARED_HWID_TRAFFIC_LIMIT_MB", "100")
+	cfg, err = LoadConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !LegacySharedHWIDTrafficCut(cfg, nil) {
+		t.Error("лимит в .env без SHARED_HWID_ACTION — старая схема, нужно предупреждение")
+	}
+
+	os.Setenv("SHARED_HWID_ACTION", "none")
+	cfg, err = LoadConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if LegacySharedHWIDTrafficCut(cfg, nil) {
+		t.Error("явное SHARED_HWID_ACTION=none — осознанный выбор, без предупреждения")
+	}
+
+	os.Setenv("SHARED_HWID_ACTION", "")
+	os.Unsetenv("SHARED_HWID_SQUAD_UUIDS")
+	cfg, err = LoadConfig("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if LegacySharedHWIDTrafficCut(cfg, nil) {
+		t.Error("без фильтра сквадов старая схема тоже ничего не урезала")
 	}
 }

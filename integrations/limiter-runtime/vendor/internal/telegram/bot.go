@@ -24,8 +24,9 @@ import (
 const (
 	sendTimeout = 60 * time.Second
 
-	updateTimeout = 90 * time.Second
-	answerTimeout = 10 * time.Second
+	updateTimeout          = 90 * time.Second
+	answerTimeout          = 10 * time.Second
+	linkedBanLookupTimeout = 5 * time.Second
 
 	pollTimeout = 31 * time.Second
 	httpTimeout = pollTimeout + 15*time.Second
@@ -35,13 +36,15 @@ const (
 	usernameRetryInterval = time.Minute
 )
 
+const ActionTrafficRestore = "traffic_restore"
+
 type Action struct {
 	Name    string
 	UserID  int64
 	Minutes int
 }
 
-type ActionHandler func(ctx context.Context, a Action) error
+type ActionHandler func(ctx context.Context, a Action) (restoreGroupID int64, err error)
 
 var ErrStaleAction error = staleActionError{}
 
@@ -63,7 +66,8 @@ func parseActionData(data string) (Action, bool) {
 		return Action{}, false
 	}
 	userID, err := strconv.ParseInt(parts[1], 10, 64)
-	if err != nil {
+	linked := parts[0] == "enable_linked"
+	if err != nil || userID == 0 || (userID < 0) != linked {
 		return Action{}, false
 	}
 	a := Action{Name: parts[0], UserID: userID}
@@ -128,13 +132,14 @@ func truncateAnswer(s string) string {
 }
 
 type Bot struct {
-	api      *tgbot.Bot
-	chatID   int64
-	threadID int64
-	adminIDs map[int64]bool
-	logger   *logrus.Logger
-	onAction ActionHandler
-	onStats  StatsHandler
+	api                 *tgbot.Bot
+	chatID              int64
+	threadID            int64
+	adminIDs            map[int64]bool
+	logger              *logrus.Logger
+	onAction            ActionHandler
+	onStats             StatsHandler
+	linkedSubscriptions func(context.Context, int64) ([]string, error)
 
 	sendMu sync.Mutex
 
@@ -236,6 +241,10 @@ func (b *Bot) SetStatsHandler(handler StatsHandler) {
 	b.onStats = handler
 }
 
+func (b *Bot) SetLinkedSubscriptionsLookup(lookup func(context.Context, int64) ([]string, error)) {
+	b.linkedSubscriptions = lookup
+}
+
 func (b *Bot) sendRich(ctx context.Context, chatID int64, threadID int, m richMsg) (int, error) {
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
@@ -325,6 +334,40 @@ func (b *Bot) sendMsg(ctx context.Context, m richMsg) error {
 }
 
 func (b *Bot) SendManualAlert(ctx context.Context, text string, userID int64, disableDuration int, ignoreDuration int) error {
+	text = b.withManualLinkedBanNote(ctx, text, userID)
+	return b.sendMsg(ctx, richMsg{HTML: text, Rows: manualRows(userID, disableDuration, ignoreDuration)})
+}
+
+func (b *Bot) SendSharedHWIDAlert(ctx context.Context, text string, userID int64, disableDuration, ignoreDuration int, buttons SharedHWIDButtons) error {
+	if buttons == SharedButtonsNone {
+		return b.sendMsg(ctx, richMsg{HTML: text})
+	}
+	text = b.withManualLinkedBanNote(ctx, text, userID)
+	rows := manualRows(userID, disableDuration, ignoreDuration)
+	if buttons == SharedButtonsTrafficRestore {
+		rows = append([][]richButton{trafficRestoreRow(userID)}, rows...)
+	}
+	return b.sendMsg(ctx, richMsg{HTML: text, Rows: rows})
+}
+
+func (b *Bot) withManualLinkedBanNote(ctx context.Context, text string, userID int64) string {
+	if b.linkedSubscriptions == nil {
+		return text
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, linkedBanLookupTimeout)
+	defer cancel()
+	usernames, err := b.linkedSubscriptions(lookupCtx, userID)
+	if err != nil {
+		b.logger.WithError(err).WithField("userID", userID).Warn(i18n.T("log.linked_lookup_failed"))
+	}
+	return withLinkedBanNote(text, usernames, i18n.T("alert.linked.manual"))
+}
+
+func trafficRestoreRow(userID int64) []richButton {
+	return []richButton{cbButton(i18n.T("button.traffic_restore"), actionData(ActionTrafficRestore, userID), styleSuccess)}
+}
+
+func manualRows(userID int64, disableDuration int, ignoreDuration int) [][]richButton {
 	rows := [][]richButton{
 		{cbButton(i18n.T("button.drop"), actionData("drop", userID), stylePrimary)},
 	}
@@ -338,14 +381,11 @@ func (b *Bot) SendManualAlert(ctx context.Context, text string, userID int64, di
 	}
 	rows = append(rows, disableRow)
 	rows = append(rows, []richButton{ignoreButton(userID, ignoreDuration)})
-
-	return b.sendMsg(ctx, richMsg{HTML: text, Rows: rows})
+	return rows
 }
 
-func (b *Bot) SendAutoAlert(ctx context.Context, text string, userID int64) error {
-	rows := [][]richButton{
-		{cbButton(i18n.T("button.enable"), actionData("enable", userID), styleSuccess)},
-	}
+func (b *Bot) SendAutoAlert(ctx context.Context, text string, userID, restoreGroupID int64) error {
+	rows := [][]richButton{{enableButton(userID, restoreGroupID)}}
 	return b.sendMsg(ctx, richMsg{HTML: text, Rows: rows})
 }
 
@@ -365,11 +405,54 @@ func ignoreButton(userID int64, ignoreDuration int) richButton {
 	return cbButton(i18n.T("button.ignore"), actionData("ignore", userID), styleNone)
 }
 
-func undoRows(action string, userID int64) [][]richButton {
+func enableButton(userID, restoreGroupID int64) richButton {
+	if restoreGroupID != 0 {
+		return cbButton(i18n.T("button.enable_linked"), actionData("enable_linked", restoreGroupID), styleSuccess)
+	}
+	return cbButton(i18n.T("button.enable"), actionData("enable_single", userID), styleSuccess)
+}
+
+func undoRows(action string, userID, restoreGroupID int64) [][]richButton {
 	if action != "disable" && action != "disable_temp" {
 		return nil
 	}
-	return [][]richButton{{cbButton(i18n.T("button.enable"), actionData("enable", userID), styleSuccess)}}
+	return [][]richButton{{enableButton(userID, restoreGroupID)}}
+}
+
+func keptRows(action string, userID, restoreGroupID int64, hasTrafficRestore bool) [][]richButton {
+	rows := undoRows(action, userID, restoreGroupID)
+	if hasTrafficRestore && action != ActionTrafficRestore {
+		rows = append([][]richButton{trafficRestoreRow(userID)}, rows...)
+	}
+	return rows
+}
+
+func messageHasButton(msg *models.Message, data string) bool {
+	if msg == nil {
+		return false
+	}
+	if msg.RichMessage != nil {
+		for _, blk := range msg.RichMessage.Blocks {
+			if blk.Type != models.RichBlockTypeButtons || blk.RichBlockButtons == nil {
+				continue
+			}
+			for _, btn := range blk.RichBlockButtons.Buttons {
+				if btn.CallbackData == data {
+					return true
+				}
+			}
+		}
+	}
+	if msg.ReplyMarkup != nil {
+		for _, row := range msg.ReplyMarkup.InlineKeyboard {
+			for _, btn := range row {
+				if btn.CallbackData == data {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (b *Bot) SendMessage(ctx context.Context, text string) error {
@@ -599,8 +682,12 @@ func (b *Bot) handleCallback(ctx context.Context, callback *models.CallbackQuery
 	}
 	fields := logrus.Fields{
 		"action": a.Name,
-		"userID": a.UserID,
 		"admin":  callerID,
+	}
+	if a.Name == "enable_linked" {
+		fields["groupID"] = a.UserID
+	} else {
+		fields["userID"] = a.UserID
 	}
 	if a.Minutes > 0 {
 		fields["minutes"] = a.Minutes
@@ -614,8 +701,11 @@ func (b *Bot) handleCallback(ctx context.Context, callback *models.CallbackQuery
 		adminName = "@" + callback.From.Username
 	}
 
+	var restoreGroupID int64
 	if b.onAction != nil {
-		if err := b.onAction(ctx, a); err != nil {
+		var err error
+		restoreGroupID, err = b.onAction(ctx, a)
+		if err != nil {
 			if errors.Is(err, ErrStaleAction) {
 				b.logger.WithError(err).WithFields(fields).Warn(i18n.T("log.telegram_action_stale"))
 				b.answerCallback(ctx, callback.ID, i18n.T("callback.stale"))
@@ -630,7 +720,7 @@ func (b *Bot) handleCallback(ctx context.Context, callback *models.CallbackQuery
 	b.logger.WithFields(fields).Info(i18n.T("log.telegram_action_done"))
 
 	chatID, messageID, msg := callbackMessage(callback)
-	if err := b.markActionDone(ctx, chatID, messageID, msg, a.Name, a.UserID, adminName); err != nil {
+	if err := b.markActionDone(ctx, chatID, messageID, msg, a.Name, a.UserID, restoreGroupID, adminName); err != nil {
 		b.logger.WithError(err).Error(i18n.T("log.telegram_action_mark_failed"))
 	}
 
@@ -672,16 +762,16 @@ func (b *Bot) showScreen(ctx context.Context, chatID int64, messageID int, m ric
 	return id
 }
 
-func (b *Bot) markActionDone(ctx context.Context, chatID int64, messageID int, msg *models.Message, action string, userID int64, adminName string) error {
+func (b *Bot) markActionDone(ctx context.Context, chatID int64, messageID int, msg *models.Message, action string, userID, restoreGroupID int64, adminName string) error {
 	if chatID == 0 {
 		return nil
 	}
 	if msg != nil {
 		var err error
 		if msg.RichMessage == nil {
-			err = b.markTextAlert(ctx, msg, action, userID, adminName)
+			err = b.markTextAlert(ctx, msg, action, userID, restoreGroupID, adminName)
 		} else {
-			err = b.markRichAlert(ctx, msg, action, userID, adminName)
+			err = b.markRichAlert(ctx, msg, action, userID, restoreGroupID, adminName)
 		}
 		if err == nil || isNotModified(err) {
 			return nil
@@ -691,11 +781,11 @@ func (b *Bot) markActionDone(ctx context.Context, chatID int64, messageID int, m
 		}
 		b.logger.WithError(err).Warn(i18n.T("log.telegram_action_reply"))
 	}
-	_, err := b.sendRich(ctx, chatID, b.threadFor(chatID), actionReport(action, userID, adminName, messageID, b.timeLocation()))
+	_, err := b.sendRich(ctx, chatID, b.threadFor(chatID), actionReport(action, userID, restoreGroupID, adminName, messageID, b.timeLocation()))
 	return err
 }
 
-func (b *Bot) markTextAlert(ctx context.Context, msg *models.Message, action string, userID int64, adminName string) error {
+func (b *Bot) markTextAlert(ctx context.Context, msg *models.Message, action string, userID, restoreGroupID int64, adminName string) error {
 	originalText := msg.Text
 	if originalText == "" {
 		originalText = msg.Caption
@@ -709,12 +799,12 @@ func (b *Bot) markTextAlert(ctx context.Context, msg *models.Message, action str
 		Text:               escapeHTML(originalText) + FormatActionResult(action, adminName),
 		ParseMode:          models.ParseModeHTML,
 		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: tgbot.True()},
-		ReplyMarkup:        richMsg{Rows: undoRows(action, userID)}.keyboard(),
+		ReplyMarkup:        richMsg{Rows: keptRows(action, userID, restoreGroupID, messageHasButton(msg, actionData(ActionTrafficRestore, userID)))}.keyboard(),
 	})
 	return err
 }
 
-func (b *Bot) markRichAlert(ctx context.Context, msg *models.Message, action string, userID int64, adminName string) error {
+func (b *Bot) markRichAlert(ctx context.Context, msg *models.Message, action string, userID, restoreGroupID int64, adminName string) error {
 	blocks, dropped := richToInput(msg.RichMessage.Blocks)
 	if dropped > 0 {
 		b.logger.WithFields(logrus.Fields{
@@ -736,7 +826,7 @@ func (b *Bot) markRichAlert(ctx context.Context, msg *models.Message, action str
 			},
 		},
 	)))
-	for _, row := range undoRows(action, userID) {
+	for _, row := range keptRows(action, userID, restoreGroupID, messageHasButton(msg, actionData(ActionTrafficRestore, userID))) {
 		blocks = append(blocks, buttonsBlock(row))
 	}
 
@@ -751,10 +841,12 @@ func (b *Bot) markRichAlert(ctx context.Context, msg *models.Message, action str
 	return err
 }
 
-func actionReport(action string, userID int64, adminName string, replyTo int, loc *time.Location) richMsg {
+func actionReport(action string, userID, restoreGroupID int64, adminName string, replyTo int, loc *time.Location) richMsg {
 	html := "<blockquote><b>" + escapeHTML(actionResultText(action)) + "</b> · " +
-		escapeHTML(i18n.T("action.admin")) + ": " + escapeHTML(adminName) + " · " +
-		escapeHTML(i18n.T("alert.user")) + ": <code>" + strconv.FormatInt(userID, 10) + "</code> · " +
-		tgTime(time.Now(), loc, "t") + "</blockquote>"
-	return richMsg{HTML: html, Rows: undoRows(action, userID), ReplyTo: replyTo}
+		escapeHTML(i18n.T("action.admin")) + ": " + escapeHTML(adminName) + " · "
+	if action != "enable_linked" {
+		html += escapeHTML(i18n.T("alert.user")) + ": <code>" + strconv.FormatInt(userID, 10) + "</code> · "
+	}
+	html += tgTime(time.Now(), loc, "t") + "</blockquote>"
+	return richMsg{HTML: html, Rows: undoRows(action, userID, restoreGroupID), ReplyTo: replyTo}
 }

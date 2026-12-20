@@ -12,12 +12,38 @@ import (
 	"github.com/sirupsen/logrus"
 
 	"github.com/remnawave/limiter/internal/api"
+	"github.com/remnawave/limiter/internal/cache"
 	"github.com/remnawave/limiter/internal/config"
 	"github.com/remnawave/limiter/internal/telegram"
 )
 
 type fakeBackend struct {
 	calls []string
+	user  *api.UserData
+	cut   *cache.TrafficCut
+}
+
+func (f *fakeBackend) GetUserByID(_ context.Context, id int64) (*api.UserData, error) {
+	f.calls = append(f.calls, fmt.Sprintf("get %d", id))
+	if f.user == nil {
+		return &api.UserData{ID: id}, nil
+	}
+	return f.user, nil
+}
+
+func (f *fakeBackend) SetTrafficLimit(_ context.Context, id int64, limit int64, activate bool) error {
+	f.calls = append(f.calls, fmt.Sprintf("traffic %d=%d activate=%v", id, limit, activate))
+	return nil
+}
+
+func (f *fakeBackend) GetTrafficCut(_ context.Context, id int64) (*cache.TrafficCut, error) {
+	return f.cut, nil
+}
+
+func (f *fakeBackend) DeleteTrafficCut(_ context.Context, id int64) error {
+	f.calls = append(f.calls, fmt.Sprintf("uncut %d", id))
+	f.cut = nil
+	return nil
 }
 
 func (f *fakeBackend) DisableUser(_ context.Context, id int64) error {
@@ -60,8 +86,8 @@ func runAction(t *testing.T, cfg *config.Config, a telegram.Action) ([]string, e
 	logger := logrus.New()
 	logger.SetOutput(io.Discard)
 	backend := &fakeBackend{}
-	handler := newActionHandler(backend, backend, config.NewProvider(cfg), logger)
-	err := handler(context.Background(), a)
+	handler := newActionHandler(backend, backend, config.NewProvider(cfg), logger, nil)
+	_, err := handler(context.Background(), a)
 	return backend.calls, err
 }
 
@@ -140,8 +166,8 @@ func TestActionHandler_AlreadyInTargetStateStillUpdatesTimer(t *testing.T) {
 	}
 	for _, tc := range cases {
 		backend := &alreadyBackend{}
-		handler := newActionHandler(backend, backend, config.NewProvider(&config.Config{}), logger)
-		if err := handler(context.Background(), tc.a); err != nil {
+		handler := newActionHandler(backend, backend, config.NewProvider(&config.Config{}), logger, nil)
+		if _, err := handler(context.Background(), tc.a); err != nil {
 			t.Errorf("%s: ответ панели «уже в этом состоянии» не ошибка: %v", tc.a.Name, err)
 		}
 		if got := strings.Join(backend.calls, "|"); got != tc.want {
@@ -171,8 +197,8 @@ func TestActionHandler_DisableTempRollsBackWithoutTimer(t *testing.T) {
 	action := telegram.Action{Name: "disable_temp", UserID: 7, Minutes: 30}
 
 	backend := &timerFailBackend{}
-	handler := newActionHandler(backend, backend, config.NewProvider(&config.Config{}), logger)
-	err := handler(context.Background(), action)
+	handler := newActionHandler(backend, backend, config.NewProvider(&config.Config{}), logger, nil)
+	_, err := handler(context.Background(), action)
 	if err == nil {
 		t.Fatal("сбой записи таймера должен вернуться ошибкой")
 	}
@@ -181,12 +207,50 @@ func TestActionHandler_DisableTempRollsBackWithoutTimer(t *testing.T) {
 	}
 
 	stuck := &timerFailBackend{enableErr: errors.New("panel down")}
-	handler = newActionHandler(stuck, stuck, config.NewProvider(&config.Config{}), logger)
+	handler = newActionHandler(stuck, stuck, config.NewProvider(&config.Config{}), logger, nil)
 	rolledBack, missing := err.Error(), ""
-	if err := handler(context.Background(), action); err != nil {
+	if _, err := handler(context.Background(), action); err != nil {
 		missing = err.Error()
 	}
 	if missing == "" || missing == rolledBack {
 		t.Errorf("если отменить не удалось, текст ошибки должен это отличать: %q и %q", rolledBack, missing)
+	}
+}
+
+func TestActionHandler_TrafficRestore(t *testing.T) {
+	logger := logrus.New()
+	logger.SetOutput(io.Discard)
+	const mb = 1 << 20
+	tr := &api.UserTraffic{UsedTrafficBytes: 300 * mb}
+	cases := []struct {
+		name  string
+		user  *api.UserData
+		cut   *cache.TrafficCut
+		want  string
+		stale bool
+	}{
+		{"нет сохранённого лимита", nil, nil, "", true},
+		{"возврат лимита", &api.UserData{Status: "ACTIVE", TrafficLimitBytes: 100 * mb}, &cache.TrafficCut{Previous: 5120 * mb, Limit: 100 * mb},
+			"get 7|traffic 7=5368709120 activate=false|uncut 7", false},
+		{"LIMITED снова активен", &api.UserData{Status: "LIMITED", TrafficLimitBytes: 100 * mb, UserTraffic: tr}, &cache.TrafficCut{Previous: 0, Limit: 100 * mb},
+			"get 7|traffic 7=0 activate=true|uncut 7", false},
+		{"LIMITED и прежнего лимита мало", &api.UserData{Status: "LIMITED", TrafficLimitBytes: 100 * mb, UserTraffic: tr}, &cache.TrafficCut{Previous: 200 * mb, Limit: 100 * mb},
+			"get 7|traffic 7=209715200 activate=false|uncut 7", false},
+		{"лимит уже изменён в панели", &api.UserData{Status: "ACTIVE", TrafficLimitBytes: 50 * 1024 * mb}, &cache.TrafficCut{Previous: 5120 * mb, Limit: 100 * mb},
+			"get 7|uncut 7", true},
+	}
+	for _, tc := range cases {
+		backend := &fakeBackend{user: tc.user, cut: tc.cut}
+		handler := newActionHandler(backend, backend, config.NewProvider(&config.Config{}), logger, nil)
+		_, err := handler(context.Background(), telegram.Action{Name: telegram.ActionTrafficRestore, UserID: 7})
+		if tc.stale != errors.Is(err, telegram.ErrStaleAction) {
+			t.Errorf("%s: ошибка %v, ожидалась устаревшая кнопка: %v", tc.name, err, tc.stale)
+		}
+		if !tc.stale && err != nil {
+			t.Errorf("%s: неожиданная ошибка %v", tc.name, err)
+		}
+		if got := strings.Join(backend.calls, "|"); got != tc.want {
+			t.Errorf("%s: вызовы %q, ожидалось %q", tc.name, got, tc.want)
+		}
 	}
 }

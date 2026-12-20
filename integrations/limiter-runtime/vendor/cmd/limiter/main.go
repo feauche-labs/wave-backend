@@ -17,6 +17,7 @@ import (
 	"github.com/remnawave/limiter/internal/geoip"
 	"github.com/remnawave/limiter/internal/hwidshare"
 	"github.com/remnawave/limiter/internal/i18n"
+	"github.com/remnawave/limiter/internal/linkedban"
 	"github.com/remnawave/limiter/internal/monitor"
 	"github.com/remnawave/limiter/internal/settings"
 	"github.com/remnawave/limiter/internal/telegram"
@@ -215,7 +216,8 @@ func run() int {
 		logger.Info(i18n.T("log.webhook_enabled"))
 	}
 
-	mon, err := monitor.New(cfgProvider, apiClient, redisCache, bot, webhookClient, resolver, logger)
+	subscriptionBans := linkedban.New(apiClient, redisCache)
+	mon, err := monitor.New(cfgProvider, apiClient, redisCache, bot, webhookClient, resolver, logger, subscriptionBans)
 	if err != nil {
 		logger.Errorf(i18n.T("log.monitor_failed"), err)
 		return 1
@@ -225,7 +227,14 @@ func run() int {
 	bot.SetSettingsProvider(settingsMgr)
 	bot.SetStatsHandler(mon.StatsText)
 
-	bot.SetActionHandler(newActionHandler(apiClient, redisCache, cfgProvider, logger))
+	bot.SetActionHandler(newActionHandler(apiClient, redisCache, cfgProvider, logger, subscriptionBans))
+	bot.SetLinkedSubscriptionsLookup(func(ctx context.Context, userID int64) ([]string, error) {
+		current := cfgProvider.Load()
+		if !current.LinkedSubscriptions || len(current.LinkedSubscriptionSuffixes) == 0 {
+			return nil, nil
+		}
+		return subscriptionBans.RelatedUsernames(ctx, userID, current)
+	})
 
 	if cfg.ASNGrouping && cfg.SubnetGrouping {
 		logger.Warn(i18n.T("log.grouping_priority"))
@@ -308,8 +317,11 @@ func run() int {
 	hwidMon := hwidshare.New(cfgProvider, apiClient, mon, redisCache, bot, logger, loc)
 	go hwidMon.Run(sigCtx)
 	if cfg.SharedHWIDMonitor {
-		logger.WithField("squads", len(cfg.SharedHWIDSquadUUIDs)).
+		logger.WithFields(logrus.Fields{"squads": len(cfg.SharedHWIDSquadUUIDs), "action": cfg.SharedHWIDAction}).
 			Infof(i18n.T("log.shared_hwid_enabled"), hwidshare.PollInterval)
+	}
+	if config.LegacySharedHWIDTrafficCut(cfg, appliedOverrides) {
+		logger.WithField("SHARED_HWID_TRAFFIC_LIMIT_MB", cfg.SharedHWIDTrafficMB).Warn(i18n.T("log.shared_hwid_legacy_traffic"))
 	}
 
 	go bot.StartPolling(sigCtx)

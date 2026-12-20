@@ -584,9 +584,25 @@ func (c *Client) FetchUsersIPs(ctx context.Context, nodeUUID string) ([]UserIPEn
 }
 
 func (c *Client) GetUserByID(ctx context.Context, userID int64) (*UserData, error) {
-	data, err := c.doRequest(ctx, http.MethodGet, "/api/users/"+strconv.FormatInt(userID, 10), nil)
+	user, err := c.getUser(ctx, strconv.FormatInt(userID, 10))
 	if err != nil {
 		return nil, fmt.Errorf("get user by id %d: %w", userID, err)
+	}
+	return user, nil
+}
+
+func (c *Client) GetUserByUsername(ctx context.Context, username string) (*UserData, error) {
+	user, err := c.getUser(ctx, "by-username/"+url.PathEscape(username))
+	if err != nil {
+		return nil, fmt.Errorf("get user by username %q: %w", username, err)
+	}
+	return user, nil
+}
+
+func (c *Client) getUser(ctx context.Context, path string) (*UserData, error) {
+	data, err := c.doRequest(ctx, http.MethodGet, "/api/users/"+path, nil)
+	if err != nil {
+		return nil, err
 	}
 
 	var resp UserResponse
@@ -609,6 +625,25 @@ func (c *Client) EnableUser(ctx context.Context, userID int64) error {
 	_, err := c.doRequest(ctx, http.MethodPost, "/api/users/"+strconv.FormatInt(userID, 10)+"/actions/enable", nil)
 	if err != nil {
 		return fmt.Errorf("enable user %d: %w", userID, err)
+	}
+	return nil
+}
+
+func (c *Client) SetTrafficLimit(ctx context.Context, userID int64, limitBytes int64, activate bool) error {
+	req := UpdateUserRequest{ID: userID, TrafficLimitBytes: &limitBytes}
+	if activate {
+		status := "ACTIVE"
+		req.Status = &status
+	}
+	if _, err := c.doRequest(ctx, http.MethodPatch, "/api/users", req); err != nil {
+		return fmt.Errorf("set traffic limit %d: %w", userID, err)
+	}
+	return nil
+}
+
+func (c *Client) DeleteUser(ctx context.Context, userID int64) error {
+	if _, err := c.doRequest(ctx, http.MethodDelete, "/api/users/"+strconv.FormatInt(userID, 10), nil); err != nil {
+		return fmt.Errorf(i18n.T("error.api.delete_user"), userID, err)
 	}
 	return nil
 }

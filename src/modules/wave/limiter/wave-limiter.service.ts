@@ -21,6 +21,7 @@ import {
     IWaveLimiterSettings,
     LIMITER_ACTIONS,
     LIMITER_EDITABLE,
+    LIMITER_ENGINE_VERSION,
     LIMITER_EVENT_TYPES,
     limiterOverrides,
     limiterSubscriptionUrl,
@@ -121,7 +122,7 @@ export class WaveLimiterService {
     public async settings() {
         const settings = await this.currentSettings();
         const state = await this.store.state();
-        return { ...settings, ...state, engineVersion: '5.1.0' };
+        return { ...settings, ...state, engineVersion: LIMITER_ENGINE_VERSION };
     }
 
     public update(input: unknown) {

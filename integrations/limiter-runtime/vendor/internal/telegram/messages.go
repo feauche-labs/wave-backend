@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	asnOrgMaxLen  = 40
-	maxIPRows     = 30
-	maxSquadNames = 5
+	asnOrgMaxLen               = 40
+	maxIPRows                  = 30
+	maxSquadNames              = 5
+	maxLinkedSubscriptionNames = 10
 )
 
 func FormatManualAlert(user *api.CachedUser, ips []api.ActiveIP, limit int, violationCount int64, loc *time.Location, subnetGroups int, subnetEnabled bool, asnGroups int, asnEnabled bool, ev *Evidence) string {
@@ -60,6 +61,34 @@ func FormatAutoAlert(user *api.CachedUser, ips []api.ActiveIP, limit, durationMi
 	writeEvidenceDetails(&b, ev, loc)
 
 	return b.String()
+}
+
+func WithLinkedBanResult(text string, usernames []string, partial bool) string {
+	key := "alert.linked.auto"
+	if partial {
+		key = "alert.linked.partial"
+	}
+	return withLinkedBanNote(text, usernames, i18n.T(key))
+}
+
+func withLinkedBanNote(text string, usernames []string, action string) string {
+	if len(usernames) == 0 {
+		return text
+	}
+	shown := usernames[:min(len(usernames), maxLinkedSubscriptionNames)]
+	names := make([]string, len(shown))
+	for i, username := range shown {
+		names[i] = "<code>" + escapeHTML(username) + "</code>"
+	}
+	list := strings.Join(names, ", ")
+	if extra := len(usernames) - len(shown); extra > 0 {
+		list += " " + escapeHTML(fmt.Sprintf(i18n.T("alert.and_more"), extra))
+	}
+	note := "<p><b>" + escapeHTML(i18n.T("alert.linked.title")) + "</b> · " + list + "</p><p>" + escapeHTML(action) + "</p>"
+	if title, body, ok := strings.Cut(text, "</h3>"); ok {
+		return title + "</h3>" + note + body
+	}
+	return note + text
 }
 
 func FormatSoftAlert(user *api.CachedUser, ips []api.ActiveIP, limit, banThreshold int, loc *time.Location, subnetGroups int, subnetEnabled bool, asnGroups int, asnEnabled bool, ev *Evidence) string {
@@ -174,6 +203,9 @@ func rankMark(i int) string {
 
 func writeUserRows(b *strings.Builder, user *api.CachedUser) {
 	b.WriteString(tableRow(i18n.T("alert.user"), "<code>"+escapeHTML(user.Username)+"</code>"))
+	if user.TelegramID > 0 {
+		b.WriteString(tableRow(i18n.T("alert.telegram_id"), "<code>"+strconv.FormatInt(user.TelegramID, 10)+"</code>"))
+	}
 	if user.SubscriptionURL != "" {
 		b.WriteString(tableRow(i18n.T("alert.profile"),
 			"<a href=\""+escapeHTML(user.SubscriptionURL)+"\">"+escapeHTML(i18n.T("alert.open"))+"</a>"))
@@ -299,8 +331,12 @@ func actionResultText(action string) string {
 		return i18n.T("action.ignore")
 	case "ignore_temp":
 		return i18n.T("action.ignore_temp")
-	case "enable":
+	case "enable", "enable_single":
 		return i18n.T("action.enable")
+	case "enable_linked":
+		return i18n.T("action.enable_linked")
+	case ActionTrafficRestore:
+		return i18n.T("action.traffic_restore")
 	}
 	return i18n.T("action.unknown")
 }

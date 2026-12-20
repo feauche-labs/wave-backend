@@ -17,7 +17,7 @@ import { WaveLimiterController, WaveLimiterWebhookController } from './wave-limi
 import { WaveLimiterService } from './wave-limiter.service';
 
 /**
- * Wave: Limiter — ограничитель устройств (syvlech/remnawave-limiter 5.1.0, встроен как в RemnaDrop).
+ * Wave: Limiter — ограничитель устройств (syvlech/remnawave-limiter, встроен как в RemnaDrop).
  * Движок запускает только API с номером 0; UsersModule — включение и отключение подписок через сервис Ремны.
  */
 @Module({

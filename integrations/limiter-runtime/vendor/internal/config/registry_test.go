@@ -9,6 +9,7 @@ import (
 func TestRegistry_EveryFieldIsFullyWired(t *testing.T) {
 	clearEnv()
 	setRequiredEnv()
+	t.Setenv("LINKED_SUBSCRIPTION_SUFFIXES", "_addsub")
 
 	cfg, err := LoadConfig("")
 	if err != nil {
@@ -42,6 +43,10 @@ func TestRegistry_EveryFieldIsFullyWired(t *testing.T) {
 	}
 }
 
+var registryEnvFor = map[string]map[string]string{
+	"SHARED_HWID_ACTION": {"SHARED_HWID_SQUAD_UUIDS": "47efc25d-9988-47c5-9a79-2c6a5b4add22"},
+}
+
 func TestRegistry_AllowedValuesPassFullValidation(t *testing.T) {
 	for _, f := range Registry() {
 		if len(f.Allowed) == 0 {
@@ -51,6 +56,9 @@ func TestRegistry_AllowedValuesPassFullValidation(t *testing.T) {
 			t.Run(f.Key+"="+v, func(t *testing.T) {
 				clearEnv()
 				setRequiredEnv()
+				for k, val := range registryEnvFor[f.Key] {
+					t.Setenv(k, val)
+				}
 
 				if err := ValidateRaw(f.Key, v); err != nil {
 					t.Fatalf("ValidateRaw отклонил допустимое значение: %v", err)
@@ -93,6 +101,11 @@ func TestValidateRaw_TypeChecking(t *testing.T) {
 		{"LOG_LEVEL", "verbose", true},
 		{"DAILY_REPORT", "true", false},
 		{"DAILY_REPORT", "yes", true},
+		{"LINKED_SUBSCRIPTIONS", "true", false},
+		{"LINKED_SUBSCRIPTION_SUFFIXES", "_addsub, _pro-v2", false},
+		{"LINKED_SUBSCRIPTION_SUFFIXES", "", false},
+		{"LINKED_SUBSCRIPTION_SUFFIXES", " , ", true},
+		{"LINKED_SUBSCRIPTION_SUFFIXES", "_addsub, invalid suffix", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.key+"="+tc.raw, func(t *testing.T) {
