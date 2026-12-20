@@ -460,18 +460,24 @@ export class XrayJsonGeneratorService {
         if (!injector) return null;
         if (!injector.injectHosts && !injector.addVirtualHostAsOutbound) return null;
 
+        const hostOutbounds = (injector.injectHosts ?? []).flatMap((entry) => {
+            return this.buildTaggedOutbounds(
+                this.resolveHosts(entry.selector, entry.selectFrom, host, allHosts),
+                {
+                    tagPrefix: entry.tagPrefix,
+                    useHostRemarkAsTag: entry.useHostRemarkAsTag,
+                    useHostTagAsTag: entry.useHostTagAsTag,
+                },
+            );
+        });
+
+        // Wave: заглушка-балансир, в которую не попало ни одного хоста (пользователю не выдан сквад скрытых хостов),
+        // не выдаётся — иначе у него в списке нерабочий сервер с пустым балансиром.
+        if (!injector.addVirtualHostAsOutbound && hostOutbounds.length === 0) return null;
+
         const injectedOutbounds = [
             ...(injector.addVirtualHostAsOutbound ? [this.buildOutbound(host, 'proxy')] : []),
-            ...(injector.injectHosts ?? []).flatMap((entry) => {
-                return this.buildTaggedOutbounds(
-                    this.resolveHosts(entry.selector, entry.selectFrom, host, allHosts),
-                    {
-                        tagPrefix: entry.tagPrefix,
-                        useHostRemarkAsTag: entry.useHostRemarkAsTag,
-                        useHostTagAsTag: entry.useHostTagAsTag,
-                    },
-                );
-            }),
+            ...hostOutbounds,
         ];
 
         const config: XrayJsonConfig = {
