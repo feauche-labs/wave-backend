@@ -146,6 +146,18 @@ const VERDICTS: Record<string, [string, string, string]> = {
 export const verdictText = (verdict: string): string =>
     tl(...((VERDICTS[verdict] ?? VERDICTS.unknown).slice(1) as [string, string]));
 
+/** Тот же ли сервер на резервном адресе — словами для Telegram (null — не проверяли). */
+export const serverText = (verdict: null | string | undefined): null | string =>
+    verdict === 'same'
+        ? tl('the same server', 'тот же сервер')
+        : verdict === 'other'
+          ? tl('a different server', 'другой сервер')
+          : verdict === 'not_here'
+            ? tl('not this server', 'адрес не этого сервера')
+            : verdict === 'unknown'
+              ? tl('server not confirmed', 'сервер не подтверждён')
+              : null;
+
 /** Строки итога: «🔴 Не открывается из России» и по каждому порту «Порт 443 — Россия 0 из 3 · другие 3 из 3 · отчёт». */
 export function checkLines(brief: IWaveCheckBrief | null | undefined): string[] {
     if (!brief || !Array.isArray(brief.ports) || !brief.ports.length) return [];
@@ -584,9 +596,34 @@ export function reserveSwitchedMessage(trace: {
     hostsChanged: number;
     hostsFailed: number;
     nodeName: string;
+    server?: null | string;
     to: string;
     user: null | string;
 }): string {
+    // Проверка «тот же сервер» перед переключением: подтверждён, не подтверждён или переключили вопреки ей.
+    const server =
+        trace.server === 'same'
+            ? line(
+                  tl('Server', 'Сервер'),
+                  tl('the same — the panel matched the node', 'тот же — панель сверила ноду'),
+              )
+            : trace.server === 'unknown'
+              ? line(
+                    tl('Server', 'Сервер'),
+                    tl(
+                        'not confirmed — the panel could not match the node',
+                        'не подтверждён — панель не смогла сверить ноду',
+                    ),
+                )
+              : trace.server === 'other' || trace.server === 'not_here'
+                ? line(
+                      tl('Server', 'Сервер'),
+                      tl(
+                          'the check showed a different one — switched anyway',
+                          'проверка показала другой — переключили всё равно',
+                      ),
+                  )
+                : null;
     const hosts =
         trace.hostsChanged || trace.hostsFailed
             ? line(
@@ -629,6 +666,7 @@ export function reserveSwitchedMessage(trace: {
             tl('Address', 'Адрес'),
             `<code>${esc(trace.from)}</code> → <code>${esc(trace.to)}</code>`,
         ),
+        ...(server ? [server] : []),
         ...(hosts ? [hosts] : []),
         ...(dns ? [dns] : []),
         ...(bridges ? [bridges] : []),
@@ -642,28 +680,55 @@ export function reserveFailedMessage(data: {
     address: string;
     nodeName: string;
     reason: null | string;
-    tried: { ip: string; verdict: string }[];
+    tried: { ip: string; server?: null | string; verdict: string }[];
 }): string {
     const tried = data.tried.length
         ? data.tried
-              .map(
-                  (item) =>
-                      `<code>${esc(item.ip)}</code> — ${esc(verdictText(item.verdict).toLowerCase())}`,
-              )
+              .map((item) => {
+                  // Сервер — только если он и помешал: адрес открывается, но ведёт не туда.
+                  const server =
+                      item.verdict === 'reachable' &&
+                      (item.server === 'other' || item.server === 'not_here')
+                          ? serverText(item.server)
+                          : null;
+                  return `<code>${esc(item.ip)}</code> — ${esc(verdictText(item.verdict).toLowerCase())}${
+                      server ? `, ${esc(server)}` : ''
+                  }`;
+              })
               .join('\n')
         : esc(tl('no reserve IPs', 'резервных IP нет'));
     const why =
-        data.reason && data.reason !== 'none_reachable'
+        data.reason === 'other_server'
             ? tl(
-                  `Remnawave did not change the node address: ${data.reason}`,
-                  `Ремна не сменила адрес ноды: ${data.reason}`,
+                  'The addresses that open lead to a different server. Check that they belong to this server at the provider.',
+                  'Открывающиеся адреса ведут на другой сервер. Проверьте у провайдера, что они принадлежат этому серверу.',
+              )
+            : data.reason === 'check_failed'
+              ? tl(
+                    'Check-Host gave no result — the reserve IPs could not be checked.',
+                    'Check-Host не дал итога — проверить резервные IP не удалось.',
+                )
+              : data.reason && data.reason !== 'none_reachable'
+                ? tl(
+                      `Remnawave did not change the node address: ${data.reason}`,
+                      `Ремна не сменила адрес ноды: ${data.reason}`,
+                  )
+                : tl(
+                      'Add another reserve address or change the IP at the provider.',
+                      'Добавьте другой резервный адрес или смените IP у провайдера.',
+                  );
+    const title =
+        data.reason === 'other_server'
+            ? tl(
+                  'Reserve IPs lead to a different server — the node is not switched',
+                  'Резервные IP ведут на другой сервер — нода не переключена',
               )
             : tl(
-                  'Add another reserve address or change the IP at the provider.',
-                  'Добавьте другой резервный адрес или смените IP у провайдера.',
+                  'Reserve IPs do not respond — the node is not switched',
+                  'Резервные IP не отвечают — нода не переключена',
               );
     return [
-        `⚠️ <b>${esc(tl('Reserve IPs do not respond — the node is not switched', 'Резервные IP не отвечают — нода не переключена'))}</b>`,
+        `⚠️ <b>${esc(title)}</b>`,
         `<b>${esc(data.nodeName)}</b> · <code>${esc(data.address)}</code>`,
         '',
         `<b>${esc(tl('Checked', 'Проверены'))}:</b>`,

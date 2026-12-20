@@ -6,6 +6,7 @@ import { WaveDpiService } from '../integrations/wave-dpi.service';
 import { WAVE_SWITCH_PROVIDERS } from '../integrations/wave-integrations.module';
 import { WaveCheckHost } from '../nodes/wave-check-host';
 import { WaveNodeChecksService } from '../nodes/wave-node-checks.service';
+import { WaveNodeIdentityService } from '../nodes/wave-node-identity.service';
 import { WaveNodeReserveService } from '../nodes/wave-node-reserve.service';
 import { WaveScenarioEngineService } from '../scenarios/wave-scenario-engine.service';
 import { WAVE_SCENARIO_SHARED } from '../scenarios/wave-scenarios.module';
@@ -43,11 +44,14 @@ export class WaveIncidentsModule {}
  * сценарии (резервный IP, хосты, проверка по ключу).
  */
 @Module({
+    // CqrsModule — ключи панели для нод: проверка «тот же сервер» перед переключением на резервный IP.
+    imports: [CqrsModule],
     providers: [
         ...SHARED,
         WaveMonitorService,
         WaveCheckHost,
         WaveNodeChecksService,
+        WaveNodeIdentityService,
         WaveNodeReserveService,
         WaveBlockingService,
         WaveReserveTraceService,

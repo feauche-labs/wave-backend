@@ -21,6 +21,18 @@ import { IWaveDnsRecord } from '../integrations/wave-dns.logic';
 import { errorText, WaveDnsService } from '../integrations/wave-dns.service';
 import { publicIp, TWaveTcpVerdict } from './wave-check-host';
 import { IWaveNodeCheck, WaveNodeChecksService } from './wave-node-checks.service';
+import {
+    autoAllowed,
+    IWaveIdentityBaseline,
+    IWaveServerCheck,
+    needsForce,
+    parseBaseline,
+    parseServerCheck,
+    serverVerdict,
+    TWaveProbe,
+    TWaveServerVerdict,
+} from './wave-node-identity.logic';
+import { WaveNodeIdentityService } from './wave-node-identity.service';
 import { afterSwitch, hasResult, normalizeIp, summaryOf, switchable } from './wave-reserve.logic';
 
 export { normalizeIp, summaryOf, switchable };
@@ -31,7 +43,8 @@ export { normalizeIp, summaryOf, switchable };
  * (wave_node_checks); «был рабочим до», последнее переключение и «Переключать само» — в wave_settings, своя запись
  * на каждую ноду (одна общая запись теряла правки, если две ноды менялись одновременно).
  * Переключение меняет адрес ноды и адрес в хостах, где стоял старый; о нём остаётся след — в событии ноды,
- * в Telegram и в журнале.
+ * в Telegram и в журнале. Перед переключением панель убеждается, что резервный адрес ведёт на тот же сервер
+ * (wave-node-identity.logic): сценарий другой сервер пропускает, вручную — только «Всё равно переключить».
  */
 
 const RESERVE_PREFIX = 'nodes.reserve:';
@@ -78,7 +91,11 @@ export interface IWaveReserveSwitch {
  * блокировку → Резервный IP» (прежний флаг «Переключать само» перенесён в свои правила ноды).
  */
 export interface IWaveReserveStored {
+    /** Как нода выглядела через рабочий адрес в последний раз (сертификат и время запуска сервера). */
+    identity: IWaveIdentityBaseline | null;
     lastSwitch: IWaveReserveSwitch | null;
+    /** Проверка «тот же сервер» по резервным адресам. */
+    servers: Record<string, IWaveServerCheck>;
     wasPrimary: Record<string, string>;
 }
 
@@ -86,7 +103,13 @@ export interface IWaveReserveView {
     address: string;
     /** Адрес ноды — домен, а не IP: переключать нельзя. */
     addressIsIp: boolean;
-    items: { check: IWaveReserveCheck | null; ip: string; wasPrimaryUntil: null | string }[];
+    items: {
+        check: IWaveReserveCheck | null;
+        ip: string;
+        /** Тот же ли сервер на адресе; null — ещё не проверяли. */
+        server: IWaveServerCheck | null;
+        wasPrimaryUntil: null | string;
+    }[];
     lastSwitch: IWaveReserveSwitch | null;
     port: null | number;
     /** Проверка рабочего адреса; null — не проверяли. */
@@ -108,6 +131,8 @@ export interface IWaveSwitchPlan {
     /** DNS: подключён ли сервис записей и почему записи могли не прочитаться. */
     dns: { connected: boolean; note: null | string };
     from: string;
+    /** Тот же ли сервер на новом адресе — проверено при открытии окна; null — в плане без проверки. */
+    server: IWaveServerCheck | null;
     steps: IWaveSwitchStep[];
     to: string;
 }
@@ -126,7 +151,8 @@ export interface IWaveFailover {
     reason: null | string;
     switched: null | string;
     trace: IWaveSwitchTrace | null;
-    tried: { ip: string; verdict: TWaveTcpVerdict }[];
+    /** server — тот же ли сервер на адресе (other/not_here — сценарий его пропустил). */
+    tried: { ip: string; server: TWaveServerVerdict | null; verdict: TWaveTcpVerdict }[];
 }
 
 export interface IWaveSwitchTrace {
@@ -140,6 +166,8 @@ export interface IWaveSwitchTrace {
     hostsFailed: number;
     nodeName: string;
     nodeUuid: string;
+    /** Тот же ли сервер на новом адресе по проверке перед переключением. */
+    server: TWaveServerVerdict | null;
     to: string;
     user: null | string;
 }
@@ -157,6 +185,7 @@ export class WaveNodeReserveService {
         private readonly checks: WaveNodeChecksService,
         private readonly dns: WaveDnsService,
         private readonly bridges: WaveBsPointsService,
+        private readonly identity: WaveNodeIdentityService,
     ) {}
 
     public onSwitched(listener: (trace: IWaveSwitchTrace) => Promise<void> | void): void {
@@ -213,6 +242,7 @@ export class WaveNodeReserveService {
             items: reserves.map((ip) => ({
                 ip,
                 check: summary(ip),
+                server: afterSwitch(stored.servers[ip], stored.wasPrimary[ip]),
                 wasPrimaryUntil: stored.wasPrimary[ip] ?? null,
             })),
             lastSwitch: stored.lastSwitch,
@@ -223,7 +253,11 @@ export class WaveNodeReserveService {
     /** Проверить рабочий адрес ноды: открывается ли он из России сейчас. */
     public async checkPrimary(uuid: string): Promise<IWaveReserveView> {
         const node = await this.node(uuid);
-        const check = await this.checks.run(uuid, node.address, 'manual');
+        // Заодно запоминаем, какой нода видна через рабочий адрес, — пригодится, если он перестанет отвечать панели.
+        const [check] = await Promise.all([
+            this.checks.run(uuid, node.address, 'manual'),
+            this.refreshBaseline(node),
+        ]);
         if (!hasResult(check)) throw new BadRequestException(failure(check));
         return this.get(uuid);
     }
@@ -236,12 +270,16 @@ export class WaveNodeReserveService {
         const before = await this.node(uuid);
         this.assertAddable(before, ip);
 
-        await this.checks.run(uuid, ip, 'reserve');
+        const [, server] = await Promise.all([
+            this.checks.run(uuid, ip, 'reserve'),
+            this.probeServer(before, ip),
+        ]);
         // Пока шла проверка, список могли поменять в другом окне — сверяемся заново и не затираем чужие правки.
         const node = await this.node(uuid);
         this.assertAddable(node, ip);
         const others = node.ips.filter((item) => normalizeIp(item.ip) !== ip);
         await this.saveIps(uuid, [...others, { ip, status: 'RESERVE' }]);
+        await this.saveServer(uuid, ip, server);
         return this.get(uuid);
     }
 
@@ -249,7 +287,10 @@ export class WaveNodeReserveService {
         const ip = normalizeIp(rawIp);
         const node = await this.node(uuid);
         if (!this.reserveIps(node.ips).includes(ip)) throw new NotFoundException('not_reserve');
-        const check = await this.checks.run(uuid, ip, 'reserve');
+        const [check] = await Promise.all([
+            this.checks.run(uuid, ip, 'reserve'),
+            this.verifyServer(node, ip),
+        ]);
         if (!hasResult(check)) throw new BadRequestException(failure(check));
         return this.get(uuid);
     }
@@ -263,6 +304,7 @@ export class WaveNodeReserveService {
         await this.saveIps(uuid, rest);
         await this.update(uuid, (stored) => {
             delete stored.wasPrimary[ip];
+            delete stored.servers[ip];
         });
         return this.get(uuid);
     }
@@ -288,7 +330,9 @@ export class WaveNodeReserveService {
 
     /** Что поменяется при переключении — без изменений. */
     public async plan(uuid: string, rawTo: string): Promise<IWaveSwitchPlan> {
-        return (await this.planWithRecords(uuid, rawTo)).plan;
+        const { plan } = await this.planWithRecords(uuid, rawTo);
+        if (!plan.blocked) plan.server = await this.verifyServer(await this.node(uuid), plan.to);
+        return plan;
     }
 
     /**
@@ -327,6 +371,7 @@ export class WaveNodeReserveService {
             blocked,
             dns: { connected, note: dns.note },
             bs: { connected: bsConnected, note: bridges.note },
+            server: null,
             steps: [
                 {
                     kind: 'node',
@@ -370,7 +415,13 @@ export class WaveNodeReserveService {
         uuid: string,
         rawTo: string,
         actor: { by: 'auto' | 'manual'; user: null | string },
-        options: { dns?: boolean } = {},
+        options: {
+            dns?: boolean;
+            /** Вручную: переключить, даже если проверка показала другой сервер. */
+            force?: boolean;
+            /** Сценарий уже проверил сервер на этом адресе — второй раз не спрашиваем. */
+            server?: IWaveServerCheck | null;
+        } = {},
     ): Promise<IWaveSwitchResult> {
         if (this.switching.has(uuid)) throw new ConflictException('switch_in_progress');
         this.switching.add(uuid);
@@ -394,6 +445,13 @@ export class WaveNodeReserveService {
                 if (!switchable(latest ? summaryOf(latest) : null)) {
                     throw new BadRequestException('not_checked');
                 }
+            }
+            // Тот же ли сервер на новом адресе — прямо перед переключением (сценарий проверил сам).
+            const server =
+                options.server !== undefined ? options.server : await this.verifyServer(node, to);
+            plan.server = server;
+            if (actor.by === 'manual' && needsForce(server) && !options.force) {
+                throw new BadRequestException('other_server');
             }
 
             const [nodeStep, ...rest] = plan.steps;
@@ -498,6 +556,8 @@ export class WaveNodeReserveService {
             const at = new Date().toISOString();
             await this.update(uuid, (stored) => {
                 delete stored.wasPrimary[to];
+                // Новый адрес теперь рабочий — его проверка «тот же сервер» больше не нужна.
+                delete stored.servers[to];
                 stored.wasPrimary[normalizeIp(from)] = at;
                 stored.lastSwitch = { at, from, to, by: actor.by, user: actor.user };
             });
@@ -514,6 +574,7 @@ export class WaveNodeReserveService {
                 dnsFailed: dnsSteps.filter((step) => step.ok === false).length,
                 bsChanged: bsSteps.filter((step) => step.ok).length,
                 bsFailed: bsSteps.filter((step) => step.ok === false).length,
+                server: server?.verdict ?? null,
             };
             for (const listener of this.listeners) {
                 try {
@@ -531,7 +592,9 @@ export class WaveNodeReserveService {
     /**
      * Переключение сценарием: резервные по порядку, каждому — свежая проверка; первый, что открывается отовсюду, —
      * переключаем. Ремна не сменила адрес ноды — дальше не пробуем (дело не в адресе). Ни один резервный не
-     * проверился (Check-Host не ответил) — это не «резервные не отвечают»: причина check_failed.
+     * проверился (Check-Host не ответил) — это не «резервные не отвечают»: причина check_failed. Адрес, ведущий на
+     * другой сервер, пропускаем; все открывающиеся оказались чужими — причина other_server. Сравнить не удалось —
+     * переключаем, как раньше (в следе «сервер не подтверждён»).
      */
     public async failover(uuid: string, options: { dns?: boolean } = {}): Promise<IWaveFailover> {
         const node = await this.node(uuid);
@@ -543,13 +606,26 @@ export class WaveNodeReserveService {
             trace: null,
         };
         let answered = 0;
+        let foreign = 0;
         for (const ip of this.reserveIps(node.ips)) {
-            const check = await this.checks.run(uuid, ip, 'auto');
-            result.tried.push({ ip, verdict: check.verdict });
+            const [check, server] = await Promise.all([
+                this.checks.run(uuid, ip, 'auto'),
+                this.verifyServer(node, ip),
+            ]);
+            result.tried.push({ ip, verdict: check.verdict, server: server.verdict });
             if (!hasResult(check)) continue;
             answered++;
             if (check.verdict !== 'reachable') continue;
-            const switched = await this.switchTo(uuid, ip, { by: 'auto', user: null }, options);
+            if (!autoAllowed(server)) {
+                foreign++;
+                continue;
+            }
+            const switched = await this.switchTo(
+                uuid,
+                ip,
+                { by: 'auto', user: null },
+                { ...options, server },
+            );
             if (switched.switched) {
                 result.switched = ip;
                 result.trace = switched.trace;
@@ -558,7 +634,12 @@ export class WaveNodeReserveService {
             }
             return result;
         }
-        result.reason = result.tried.length && !answered ? 'check_failed' : 'none_reachable';
+        result.reason =
+            result.tried.length && !answered
+                ? 'check_failed'
+                : foreign
+                  ? 'other_server'
+                  : 'none_reachable';
         return result;
     }
 
@@ -591,7 +672,14 @@ export class WaveNodeReserveService {
     private async node(uuid: string) {
         const node = await this.prisma.nodes.findUnique({
             where: { uuid },
-            select: { uuid: true, name: true, address: true, port: true, ips: true },
+            select: {
+                uuid: true,
+                name: true,
+                address: true,
+                port: true,
+                proxyUrl: true,
+                ips: true,
+            },
         });
         if (!node) throw new NotFoundException('Node not found');
         return { ...node, ips: (node.ips ?? []) as TNodeIps };
@@ -615,8 +703,17 @@ export class WaveNodeReserveService {
             lastSwitch?: { by?: unknown } & Partial<IWaveReserveSwitch>;
         };
         const last = raw.lastSwitch;
+        const servers: Record<string, IWaveServerCheck> = {};
+        for (const [ip, value] of Object.entries(
+            raw.servers && typeof raw.servers === 'object' ? raw.servers : {},
+        )) {
+            const check = parseServerCheck(value);
+            if (check) servers[ip] = check;
+        }
         return {
             wasPrimary: { ...raw.wasPrimary },
+            servers,
+            identity: parseBaseline(raw.identity),
             // В старой записи «by» — имя администратора; теперь — кто переключил (вручную/само) и имя отдельно.
             lastSwitch:
                 last && last.from && last.to && last.at
@@ -634,6 +731,100 @@ export class WaveNodeReserveService {
                       }
                     : null,
         };
+    }
+
+    // ── Тот же ли сервер ────────────────────────────────────────────────────────────
+
+    /** Спросить ноду через адрес и через рабочий адрес одновременно — без записи. */
+    private async probeServer(
+        node: { address: string; port: null | number; proxyUrl: null | string; uuid: string },
+        ip: string,
+    ): Promise<{ check: IWaveServerCheck; current: TWaveProbe }> {
+        const [candidate, current, stored] = await Promise.all([
+            this.identity.probe(ip, node.port, node.proxyUrl),
+            this.identity.probe(node.address, node.port, node.proxyUrl),
+            this.stored(node.uuid),
+        ]);
+        const { verdict, reason } = serverVerdict(candidate, current, stored.identity);
+        const otherNode =
+            verdict === 'other' && reason === 'other_node' && candidate.kind === 'ok'
+                ? await this.nodeByFingerprint(candidate.fingerprint, node.uuid)
+                : null;
+        return {
+            check: { at: new Date().toISOString(), verdict, reason, otherNode },
+            current,
+        };
+    }
+
+    private async saveServer(
+        uuid: string,
+        ip: string,
+        result: { check: IWaveServerCheck; current: TWaveProbe },
+    ): Promise<void> {
+        await this.update(uuid, (stored) => {
+            stored.servers[ip] = result.check;
+            if (result.current.kind === 'ok') {
+                stored.identity = {
+                    at: result.check.at,
+                    fingerprint: result.current.fingerprint,
+                    bootAt: result.current.bootAt,
+                };
+            }
+        });
+    }
+
+    private async verifyServer(
+        node: { address: string; port: null | number; proxyUrl: null | string; uuid: string },
+        ip: string,
+    ): Promise<IWaveServerCheck> {
+        const result = await this.probeServer(node, ip);
+        await this.saveServer(node.uuid, ip, result);
+        return result.check;
+    }
+
+    /** Запомнить, какой нода видна через рабочий адрес (если отвечает). */
+    private async refreshBaseline(node: {
+        address: string;
+        port: null | number;
+        proxyUrl: null | string;
+        uuid: string;
+    }): Promise<void> {
+        try {
+            const current = await this.identity.probe(node.address, node.port, node.proxyUrl);
+            if (current.kind !== 'ok') return;
+            await this.update(node.uuid, (stored) => {
+                stored.identity = {
+                    at: new Date().toISOString(),
+                    fingerprint: current.fingerprint,
+                    bootAt: current.bootAt,
+                };
+            });
+        } catch (error) {
+            this.logger.warn(`Node identity baseline: ${String(error)}`);
+        }
+    }
+
+    /** Другая нода панели с этим сертификатом — по запомненным снимкам. */
+    private async nodeByFingerprint(fingerprint: string, except: string): Promise<null | string> {
+        const rows = await this.prisma.waveSetting.findMany({
+            where: { key: { startsWith: RESERVE_PREFIX } },
+            select: { key: true, value: true },
+        });
+        const owner = rows.find((row) => {
+            const uuid = row.key.slice(RESERVE_PREFIX.length);
+            const identity = parseBaseline(
+                row.value && typeof row.value === 'object'
+                    ? (row.value as { identity?: unknown }).identity
+                    : null,
+            );
+            return uuid !== except && identity?.fingerprint === fingerprint;
+        });
+        if (!owner) return null;
+        const node = await this.prisma.nodes.findUnique({
+            where: { uuid: owner.key.slice(RESERVE_PREFIX.length) },
+            select: { name: true },
+        });
+        return node?.name ?? null;
     }
 
     private async stored(uuid: string): Promise<IWaveReserveStored> {

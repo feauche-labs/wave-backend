@@ -671,6 +671,7 @@ export class WaveScenarioEngineService implements OnApplicationBootstrap, OnModu
                     hosts: result.trace?.hostsChanged ?? null,
                     dns: result.trace?.dnsChanged ?? null,
                     bs: result.trace?.bsChanged ?? null,
+                    server: result.trace?.server ?? null,
                 },
             });
             return after;
@@ -691,7 +692,10 @@ export class WaveScenarioEngineService implements OnApplicationBootstrap, OnModu
         }
         await this.note(run, {
             step: 'reserve',
-            code: result.reason === 'none_reachable' ? 'none_reachable' : 'not_switched',
+            code:
+                result.reason === 'none_reachable' || result.reason === 'other_server'
+                    ? result.reason
+                    : 'not_switched',
             tone: 'bad',
             result: 'fail',
             data: { tried: result.tried.length, why: result.reason },

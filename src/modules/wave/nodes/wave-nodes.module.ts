@@ -9,6 +9,7 @@ import { WaveMonitorTelegramService } from '../monitor/wave-monitor-telegram.ser
 import { WaveReserveTraceService } from '../monitor/wave-reserve-trace.service';
 import { WaveCheckHost } from './wave-check-host';
 import { WaveNodeChecksService } from './wave-node-checks.service';
+import { WaveNodeIdentityService } from './wave-node-identity.service';
 import { WaveNodeReserveService } from './wave-node-reserve.service';
 import { WaveNodesController } from './wave-nodes.controller';
 
@@ -23,6 +24,7 @@ import { WaveNodesController } from './wave-nodes.controller';
     providers: [
         WaveCheckHost,
         WaveNodeChecksService,
+        WaveNodeIdentityService,
         WaveNodeReserveService,
         WaveMonitorSettingsService,
         WaveIncidentsService,

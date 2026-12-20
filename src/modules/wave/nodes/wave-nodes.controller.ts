@@ -193,10 +193,13 @@ export class WaveNodesController {
         @GetJWTPayload() admin: IJWTAuthPayload,
     ) {
         return {
-            response: await this.reserve.switchTo(uuid, ipOf(body, 'to'), {
-                by: 'manual',
-                user: admin.username ?? null,
-            }),
+            response: await this.reserve.switchTo(
+                uuid,
+                ipOf(body, 'to'),
+                { by: 'manual', user: admin.username ?? null },
+                // «Всё равно переключить»: проверка показала другой сервер, администратор решил сам.
+                { force: (body as { force?: unknown } | null)?.force === true },
+            ),
         };
     }
 }
