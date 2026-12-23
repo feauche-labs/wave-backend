@@ -12,13 +12,26 @@ export namespace UpdateUserCommand {
         'patch',
         'Update a user',
         { scope: 'update', kind: 'write' },
-        'Update a user by ID or username. Exactly one of the fields must be provided.',
+        'Update a user by ID or username. Exactly one of the fields must be provided. To rename the user, pass the new name in newUsername.',
     );
 
     export const RequestBodySchema = z
         .object({
             username: z.optional(z.string().describe('Username of the user')),
             id: z.optional(z.number().describe('ID of the user')),
+            // Wave: `username` above only finds the user, the new name comes in its own field.
+            newUsername: z
+                .string()
+                .regex(
+                    /^[a-zA-Z0-9_-]+$/,
+                    'Username can only contain letters, numbers, underscores and dashes',
+                )
+                .max(36, 'Username must be less than 36 characters')
+                .min(3, 'Username must be at least 3 characters')
+                .optional()
+                .describe(
+                    'Optional. New username for the user: 3-36 characters, letters, numbers, underscores and dashes, must be unique. Integrations that look the user up by the old username will stop finding them.',
+                ),
             status: z.enum([USERS_STATUS.ACTIVE, USERS_STATUS.DISABLED]).optional(),
             trafficLimitBytes: z
                 .number()

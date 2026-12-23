@@ -139,6 +139,7 @@ export class UsersService {
         try {
             const {
                 username,
+                newUsername,
                 id,
                 trafficLimitBytes,
                 telegramId,
@@ -159,8 +160,19 @@ export class UsersService {
 
             if (!user) return fail(ERRORS.USER_NOT_FOUND);
 
+            // Wave: переименование. Ноды, трафик и ссылка подписки держатся на id и shortUuid — имя меняется только в базе.
+            const isRenamed = newUsername !== undefined && newUsername !== user.username;
+
+            if (isRenamed) {
+                const sameName = await this.userRepository.findUniqueByCriteria({
+                    username: newUsername,
+                });
+                if (sameName) return fail(ERRORS.USER_USERNAME_ALREADY_EXISTS);
+            }
+
             const newUserEntity = new BaseUserEntity({
                 ...rest,
+                ...(isRenamed && { username: newUsername }),
                 id: user.id,
                 trafficLimitBytes: wrapBigInt(trafficLimitBytes),
                 telegramId: wrapBigIntNullable(telegramId),
@@ -253,6 +265,15 @@ export class UsersService {
 
             return ok(updatedUser);
         } catch (error) {
+            // Wave: имя заняли между проверкой и записью.
+            if (
+                dto.newUsername !== undefined &&
+                error instanceof Prisma.PrismaClientKnownRequestError &&
+                error.code === 'P2002'
+            ) {
+                return fail(ERRORS.USER_USERNAME_ALREADY_EXISTS);
+            }
+
             this.logger.error(error);
 
             return fail(ERRORS.UPDATE_USER_ERROR);
