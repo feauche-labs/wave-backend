@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.4.0](https://github.com/feauche-labs/wave-backend/compare/v1.3.1...v1.4.0) (2026-12-23)
+
+
+### Добавлено
+
+* имя пользователя можно изменить через API — поле newUsername в изменении пользователя ([5384634](https://github.com/feauche-labs/wave-backend/commit/53846344ba67b71ffb54cdcc4254ce847f8f04d9))
+* перед переключением на резервный IP панель проверяет, что адрес ведёт на тот же сервер ([f0ebe49](https://github.com/feauche-labs/wave-backend/commit/f0ebe4974f601ae876e98549ddfbeb2df08fd641))
+
+
+### Исправлено
+
+* Limiter 5.3.1 — один адрес IPv6 больше не считается за несколько устройств; Telegram ID в сообщениях ([b3ed35d](https://github.com/feauche-labs/wave-backend/commit/b3ed35d4cd93f9843811aa3435f6c45bffc1dbe8))
+* заглушка-балансир без единого доступного хоста больше не попадает в подписку ([bf79155](https://github.com/feauche-labs/wave-backend/commit/bf791556c92257ee1cd3798a1ec7133b804f9515))
+
 ## [1.3.1](https://github.com/feauche-labs/wave-backend/compare/v1.3.0...v1.3.1) (2026-12-03)
 
 
